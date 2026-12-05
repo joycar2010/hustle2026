@@ -1,0 +1,1 @@
+{"asset": "BTC", "mode": "paper", "day_start_ts": 1793462400.0, "resume_ts": 1793548800.0, "triggered_at": 1793546584.4517794, "trigger_pnl_usd": 12.1895, "capital_usd": 100.0, "profit_fraction": 0.12, "limit_usd": 12.0, "reason": "BTC Paper daily realized profit $12.1895 >= 12.0% of $100.00 ($12.00); new entries paused until 2026-11-02 00:00:00 Beijing"}

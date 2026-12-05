@@ -1,0 +1,109 @@
+{
+ "ts": 1796445196.416,
+ "roles": {
+  "review": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445179.934,
+   "workflow_stage": "completed",
+   "duration_ms": 98,
+   "n_reviews": 0
+  },
+  "search": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445180.032,
+   "workflow_stage": "completed",
+   "duration_ms": 2460,
+   "n_degraded": 0
+  },
+  "whale": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445182.492,
+   "workflow_stage": "completed",
+   "duration_ms": 384,
+   "whale_trades": 8147
+  },
+  "shill": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445182.877,
+   "workflow_stage": "completed",
+   "duration_ms": 12371
+  },
+  "risk": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.249,
+   "workflow_stage": "completed",
+   "duration_ms": 0,
+   "n_proposals": 0
+  },
+  "sniper": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.249,
+   "workflow_stage": "completed",
+   "duration_ms": 0,
+   "n_proposals": 0
+  },
+  "exit": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.249,
+   "workflow_stage": "completed",
+   "duration_ms": 0,
+   "total_exits": 0,
+   "total_positions": 0,
+   "exit_rate": 0.0,
+   "n_proposals": 1
+  },
+  "rug": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.25,
+   "workflow_stage": "completed",
+   "duration_ms": 0,
+   "anomalies": 0,
+   "total_1h": 0,
+   "n_proposals": 0
+  },
+  "weather": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.25,
+   "workflow_stage": "completed",
+   "duration_ms": 10,
+   "total_buys": 0,
+   "n_proposals": 1
+  },
+  "sports": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.261,
+   "workflow_stage": "completed",
+   "duration_ms": 137,
+   "total_buys": 0,
+   "n_proposals": 1
+  },
+  "desk": {
+   "status": "running",
+   "kind": "agent",
+   "queue_depth": 0,
+   "heartbeat_ts": 1796445195.398,
+   "workflow_stage": "completed",
+   "duration_ms": 1018
+  }
+ }
+}

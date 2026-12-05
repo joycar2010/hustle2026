@@ -1,0 +1,22 @@
+[Unit]
+Description=Polymarket PR2 HYPE5M 5m Paper worker (P10 alt crypto)
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/home/ec2-user/releases/pr2-p9-20261120T113000Z
+EnvironmentFile=/home/ec2-user/releases/pr2-p9-20261120T113000Z/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LIVE_TRADING_ENABLED=false
+Environment=PAPER_ONLY=true
+Environment=PRODUCT_KEY=hype5m
+ExecStart=/home/ec2-user/releases/pr2-p9-20261120T113000Z/.venv/bin/python -m btc5m --series hype5m --mode late_edge
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+SyslogIdentifier=polymarket-pr2-hype5m-paper
+[Install]
+WantedBy=multi-user.target

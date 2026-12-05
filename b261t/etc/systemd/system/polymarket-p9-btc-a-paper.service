@@ -1,0 +1,21 @@
+[Unit]
+Description=Polytest P9 BTC A late_edge Paper (isolated)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/home/ec2-user/polymarketbot-test/releases/polytest-p9-btc-a-20261121T135508Z
+EnvironmentFile=/home/ec2-user/polymarketbot-test/releases/polytest-p9-btc-a-20261121T135508Z/.env
+Environment=PYTHONPATH=/home/ec2-user/polymarketbot-test/releases/polytest-p9-btc-a-20261121T135508Z
+Environment=PYTHONUNBUFFERED=1
+Environment=LIVE_TRADING_ENABLED=false
+Environment=BTC_LIVE_ENABLED=false
+ExecStart=/home/ec2-user/polymarketbot-test/releases/polytest-p9-btc-a-20261121T135508Z/.venv/bin/python -m btc5m --mode late_edge
+Restart=on-failure
+RestartSec=10
+KillMode=control-group
+UMask=0077
+TimeoutStopSec=30
+[Install]
+WantedBy=multi-user.target

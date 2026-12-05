@@ -1,0 +1,26 @@
+[Unit]
+Description=PolyDexTest read-only Paper dashboard
+After=poly-dex-p1-paper.service poly-dex-p2-p3.service
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/opt/poly-dex-test
+ExecStart=/usr/bin/python3 /opt/poly-dex-test/p2_p3_dashboard.py --host 127.0.0.1 --port 8787
+Environment=P1_STATE_DIR=/var/lib/poly-dex-test/p1
+Environment=P2P3_STATE_DIR=/var/lib/poly-dex-test/p2-p3
+Environment=P1_DB_PATH=/var/lib/poly-dex-test/p1/crypto-paper.db
+Environment=P2P3_DB_PATH=/var/lib/poly-dex-test/p2-p3/p2-p3.db
+Environment=POLYTEST_PAPER_ONLY=1
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/poly-dex-test /var/lib/poly-dex-test
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

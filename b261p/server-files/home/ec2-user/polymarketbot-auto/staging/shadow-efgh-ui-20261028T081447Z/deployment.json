@@ -1,0 +1,15 @@
+{
+  "backup": "/home/ec2-user/polymarketbot-auto/private/shadow-efgh-ui-20261028T081447Z",
+  "work": "/home/ec2-user/polymarketbot-auto/staging/shadow-efgh-ui-20261028T081447Z",
+  "groups": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H"
+  ],
+  "deployed_at": "2026-10-28T08:21:58.903862+00:00"
+}

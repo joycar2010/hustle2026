@@ -1,0 +1,8 @@
+PR2_HEAD=de4fc76f1385acffbe34de6c1cd261d58aa721f6
+PR2_BASE=015a069e3f79711541fb900d1e8f70e591e67214
+RELEASE=/home/ec2-user/releases/pr2-p9-20261120T113000Z
+PREVIOUS=/home/ec2-user/releases/pr2-015a069e-20261119T174055Z
+C_REPAIR_BACKUP=/home/ec2-user/backups/pr2-p9-20261120T113000Z/split_sell_paper.db.before-repair
+LIVE_TRADING_ENABLED=false
+MERGE=selective P9; existing WS/dashboard/ledger/UI customizations preserved
+P9_REPAIR_SPLIT=scanned=392 repaired=1 id=391

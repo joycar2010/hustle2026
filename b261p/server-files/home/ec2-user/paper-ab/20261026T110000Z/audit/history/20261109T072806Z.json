@@ -1,0 +1,762 @@
+{
+  "schema_version": "p2-paper-ab-audit-v1",
+  "generated_at": "2026-11-09T07:27:48.556742+00:00",
+  "timezone": "Asia/Shanghai",
+  "mode": "paper",
+  "live_enabled": false,
+  "binance_source": "live",
+  "lanes": {
+    "production": {
+      "lane": "production",
+      "db_path": "/home/ec2-user/polymarketbot-auto/trades-auto.db",
+      "manifest": {
+        "profile": "D-production",
+        "started_at": 1794119615.6915863,
+        "config_hash": "0a1a71ca969afac1d09854b4e17414266407555c121345e11d9c1da5f318901f",
+        "paper_run_id": "",
+        "paper_variant": "",
+        "timezone": "Asia/Shanghai"
+      },
+      "days": [
+        {
+          "day": "2026-11-09",
+          "measurement_start_ts": 1794153600.0,
+          "pnl_usd": -3.1243,
+          "wins": 5,
+          "losses": 9,
+          "pending": 0,
+          "buy_count": 14,
+          "exit_count": 9,
+          "stop_exit_count": 9,
+          "decision_count": 22202,
+          "skip_risk_count": 552,
+          "stale_signal_count": 0,
+          "avg_entry_t_remaining_sec": 132.48,
+          "binance_proxy": {
+            "orders": 14,
+            "available": 14,
+            "5m": {
+              "count": 14,
+              "favorable_pct": 42.86,
+              "avg_forward_pct": -0.0265
+            },
+            "15m": {
+              "count": 14,
+              "favorable_pct": 42.86,
+              "avg_forward_pct": -0.0094
+            },
+            "30m": {
+              "count": 14,
+              "favorable_pct": 42.86,
+              "avg_forward_pct": -0.0421
+            }
+          }
+        },
+        {
+          "day": "2026-11-08",
+          "measurement_start_ts": 1794067200.0,
+          "pnl_usd": 2.2648,
+          "wins": 33,
+          "losses": 12,
+          "pending": 0,
+          "buy_count": 45,
+          "exit_count": 11,
+          "stop_exit_count": 11,
+          "decision_count": 31402,
+          "skip_risk_count": 202,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 132.48,
+          "binance_proxy": {
+            "orders": 45,
+            "available": 45,
+            "5m": {
+              "count": 45,
+              "favorable_pct": 48.89,
+              "avg_forward_pct": -0.0007
+            },
+            "15m": {
+              "count": 45,
+              "favorable_pct": 55.56,
+              "avg_forward_pct": -0.0049
+            },
+            "30m": {
+              "count": 45,
+              "favorable_pct": 71.11,
+              "avg_forward_pct": 0.0001
+            }
+          }
+        },
+        {
+          "day": "2026-11-07",
+          "measurement_start_ts": 1793980800.0,
+          "pnl_usd": -1.9392,
+          "wins": 9,
+          "losses": 7,
+          "pending": 0,
+          "buy_count": 16,
+          "exit_count": 7,
+          "stop_exit_count": 7,
+          "decision_count": 33185,
+          "skip_risk_count": 512,
+          "stale_signal_count": 2,
+          "avg_entry_t_remaining_sec": 133.6,
+          "binance_proxy": {
+            "orders": 16,
+            "available": 16,
+            "5m": {
+              "count": 16,
+              "favorable_pct": 37.5,
+              "avg_forward_pct": 0.017
+            },
+            "15m": {
+              "count": 16,
+              "favorable_pct": 37.5,
+              "avg_forward_pct": 0.0433
+            },
+            "30m": {
+              "count": 16,
+              "favorable_pct": 56.25,
+              "avg_forward_pct": 0.0229
+            }
+          }
+        },
+        {
+          "day": "2026-11-06",
+          "measurement_start_ts": 1793894400.0,
+          "pnl_usd": -1.2831,
+          "wins": 17,
+          "losses": 21,
+          "pending": 0,
+          "buy_count": 38,
+          "exit_count": 21,
+          "stop_exit_count": 21,
+          "decision_count": 30119,
+          "skip_risk_count": 713,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 131.95,
+          "binance_proxy": {
+            "orders": 38,
+            "available": 38,
+            "5m": {
+              "count": 38,
+              "favorable_pct": 52.63,
+              "avg_forward_pct": -0.0069
+            },
+            "15m": {
+              "count": 38,
+              "favorable_pct": 52.63,
+              "avg_forward_pct": -0.0078
+            },
+            "30m": {
+              "count": 38,
+              "favorable_pct": 47.37,
+              "avg_forward_pct": -0.0482
+            }
+          }
+        },
+        {
+          "day": "2026-11-05",
+          "measurement_start_ts": 1793808000.0,
+          "pnl_usd": -1.3057,
+          "wins": 8,
+          "losses": 8,
+          "pending": 0,
+          "buy_count": 14,
+          "exit_count": 8,
+          "stop_exit_count": 8,
+          "decision_count": 35308,
+          "skip_risk_count": 963,
+          "stale_signal_count": 0,
+          "avg_entry_t_remaining_sec": 130.0,
+          "binance_proxy": {
+            "orders": 14,
+            "available": 14,
+            "5m": {
+              "count": 14,
+              "favorable_pct": 57.14,
+              "avg_forward_pct": 0.004
+            },
+            "15m": {
+              "count": 14,
+              "favorable_pct": 42.86,
+              "avg_forward_pct": -0.0217
+            },
+            "30m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": 0.0051
+            }
+          }
+        },
+        {
+          "day": "2026-11-04",
+          "measurement_start_ts": 1793721600.0,
+          "pnl_usd": 2.4148,
+          "wins": 74,
+          "losses": 50,
+          "pending": 0,
+          "buy_count": 126,
+          "exit_count": 50,
+          "stop_exit_count": 50,
+          "decision_count": 23078,
+          "skip_risk_count": 0,
+          "stale_signal_count": 0,
+          "avg_entry_t_remaining_sec": 130.75,
+          "binance_proxy": {
+            "orders": 126,
+            "available": 68,
+            "5m": {
+              "count": 68,
+              "favorable_pct": 41.18,
+              "avg_forward_pct": 0.0292
+            },
+            "15m": {
+              "count": 68,
+              "favorable_pct": 44.12,
+              "avg_forward_pct": 0.1149
+            },
+            "30m": {
+              "count": 68,
+              "favorable_pct": 42.65,
+              "avg_forward_pct": 0.1739
+            }
+          }
+        },
+        {
+          "day": "2026-11-03",
+          "measurement_start_ts": 1793635200.0,
+          "pnl_usd": -5.1674,
+          "wins": 28,
+          "losses": 34,
+          "pending": 0,
+          "buy_count": 61,
+          "exit_count": 34,
+          "stop_exit_count": 34,
+          "decision_count": 30618,
+          "skip_risk_count": 469,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 130.07,
+          "binance_proxy": {
+            "orders": 61,
+            "available": 0,
+            "5m": {
+              "count": 0
+            },
+            "15m": {
+              "count": 0
+            },
+            "30m": {
+              "count": 0
+            }
+          }
+        }
+      ],
+      "integrity": "ok"
+    },
+    "paper_a": {
+      "lane": "paper_a",
+      "db_path": "/home/ec2-user/paper-ab/20261026T110000Z/A/ab.db",
+      "manifest": {
+        "profile": "A",
+        "started_at": 1793702427.987826,
+        "config_hash": "76a9a2176b278994bb9348f995487a7bf6187dac7a9ceb6a6fc64fb5810402eb",
+        "paper_run_id": "20261031T044902Z",
+        "paper_variant": "baseline",
+        "timezone": "Asia/Shanghai"
+      },
+      "days": [
+        {
+          "day": "2026-11-09",
+          "measurement_start_ts": 1794153600.0,
+          "pnl_usd": -3.833,
+          "wins": 8,
+          "losses": 6,
+          "pending": 0,
+          "buy_count": 14,
+          "exit_count": 6,
+          "stop_exit_count": 6,
+          "decision_count": 28983,
+          "skip_risk_count": 944,
+          "stale_signal_count": 0,
+          "avg_entry_t_remaining_sec": 136.53,
+          "binance_proxy": {
+            "orders": 14,
+            "available": 14,
+            "5m": {
+              "count": 14,
+              "favorable_pct": 35.71,
+              "avg_forward_pct": -0.0265
+            },
+            "15m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0094
+            },
+            "30m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0421
+            }
+          }
+        },
+        {
+          "day": "2026-11-08",
+          "measurement_start_ts": 1794067200.0,
+          "pnl_usd": -3.3832,
+          "wins": 20,
+          "losses": 8,
+          "pending": 0,
+          "buy_count": 28,
+          "exit_count": 8,
+          "stop_exit_count": 8,
+          "decision_count": 40046,
+          "skip_risk_count": 587,
+          "stale_signal_count": 20,
+          "avg_entry_t_remaining_sec": 131.26,
+          "binance_proxy": {
+            "orders": 28,
+            "available": 28,
+            "5m": {
+              "count": 28,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0043
+            },
+            "15m": {
+              "count": 28,
+              "favorable_pct": 57.14,
+              "avg_forward_pct": 0.0041
+            },
+            "30m": {
+              "count": 28,
+              "favorable_pct": 64.29,
+              "avg_forward_pct": 0.032
+            }
+          }
+        },
+        {
+          "day": "2026-11-07",
+          "measurement_start_ts": 1793980800.0,
+          "pnl_usd": -3.3413,
+          "wins": 24,
+          "losses": 10,
+          "pending": 0,
+          "buy_count": 34,
+          "exit_count": 9,
+          "stop_exit_count": 9,
+          "decision_count": 38530,
+          "skip_risk_count": 616,
+          "stale_signal_count": 12,
+          "avg_entry_t_remaining_sec": 127.44,
+          "binance_proxy": {
+            "orders": 34,
+            "available": 34,
+            "5m": {
+              "count": 34,
+              "favorable_pct": 52.94,
+              "avg_forward_pct": 0.0056
+            },
+            "15m": {
+              "count": 34,
+              "favorable_pct": 47.06,
+              "avg_forward_pct": 0.0108
+            },
+            "30m": {
+              "count": 34,
+              "favorable_pct": 58.82,
+              "avg_forward_pct": 0.0226
+            }
+          }
+        },
+        {
+          "day": "2026-11-06",
+          "measurement_start_ts": 1793894400.0,
+          "pnl_usd": -3.4026,
+          "wins": 25,
+          "losses": 14,
+          "pending": 0,
+          "buy_count": 39,
+          "exit_count": 14,
+          "stop_exit_count": 14,
+          "decision_count": 35776,
+          "skip_risk_count": 1212,
+          "stale_signal_count": 4,
+          "avg_entry_t_remaining_sec": 133.25,
+          "binance_proxy": {
+            "orders": 39,
+            "available": 39,
+            "5m": {
+              "count": 39,
+              "favorable_pct": 51.28,
+              "avg_forward_pct": -0.0049
+            },
+            "15m": {
+              "count": 39,
+              "favorable_pct": 58.97,
+              "avg_forward_pct": -0.0059
+            },
+            "30m": {
+              "count": 39,
+              "favorable_pct": 53.85,
+              "avg_forward_pct": -0.0185
+            }
+          }
+        },
+        {
+          "day": "2026-11-05",
+          "measurement_start_ts": 1793808000.0,
+          "pnl_usd": -3.0592,
+          "wins": 10,
+          "losses": 7,
+          "pending": 0,
+          "buy_count": 15,
+          "exit_count": 7,
+          "stop_exit_count": 7,
+          "decision_count": 41635,
+          "skip_risk_count": 1488,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 131.9,
+          "binance_proxy": {
+            "orders": 15,
+            "available": 15,
+            "5m": {
+              "count": 15,
+              "favorable_pct": 53.33,
+              "avg_forward_pct": 0.0102
+            },
+            "15m": {
+              "count": 15,
+              "favorable_pct": 46.67,
+              "avg_forward_pct": -0.0264
+            },
+            "30m": {
+              "count": 15,
+              "favorable_pct": 53.33,
+              "avg_forward_pct": -0.0016
+            }
+          }
+        },
+        {
+          "day": "2026-11-04",
+          "measurement_start_ts": 1793721600.0,
+          "pnl_usd": 4.6339,
+          "wins": 104,
+          "losses": 30,
+          "pending": 0,
+          "buy_count": 136,
+          "exit_count": 30,
+          "stop_exit_count": 30,
+          "decision_count": 28314,
+          "skip_risk_count": 0,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 130.15,
+          "binance_proxy": {
+            "orders": 136,
+            "available": 75,
+            "5m": {
+              "count": 75,
+              "favorable_pct": 42.67,
+              "avg_forward_pct": 0.0235
+            },
+            "15m": {
+              "count": 75,
+              "favorable_pct": 44.0,
+              "avg_forward_pct": 0.1016
+            },
+            "30m": {
+              "count": 75,
+              "favorable_pct": 44.0,
+              "avg_forward_pct": 0.1539
+            }
+          }
+        },
+        {
+          "day": "2026-11-03",
+          "measurement_start_ts": 1793635200.0,
+          "pnl_usd": -3.8081,
+          "wins": 42,
+          "losses": 18,
+          "pending": 0,
+          "buy_count": 59,
+          "exit_count": 18,
+          "stop_exit_count": 18,
+          "decision_count": 38249,
+          "skip_risk_count": 871,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 132.85,
+          "binance_proxy": {
+            "orders": 59,
+            "available": 0,
+            "5m": {
+              "count": 0
+            },
+            "15m": {
+              "count": 0
+            },
+            "30m": {
+              "count": 0
+            }
+          }
+        }
+      ],
+      "integrity": "ok"
+    },
+    "paper_b": {
+      "lane": "paper_b",
+      "db_path": "/home/ec2-user/paper-ab/20261026T110000Z/B/ab.db",
+      "manifest": {
+        "profile": "B",
+        "started_at": 1793702428.2940276,
+        "config_hash": "70763db979edfed748895bdf2c85f5bcc068505ac50051657f08d668ce6c572b",
+        "paper_run_id": "20261031T044902Z",
+        "paper_variant": "continuous-protection",
+        "timezone": "Asia/Shanghai"
+      },
+      "days": [
+        {
+          "day": "2026-11-09",
+          "measurement_start_ts": 1794153600.0,
+          "pnl_usd": -4.3819,
+          "wins": 8,
+          "losses": 6,
+          "pending": 0,
+          "buy_count": 14,
+          "exit_count": 6,
+          "stop_exit_count": 6,
+          "decision_count": 28431,
+          "skip_risk_count": 929,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 136.47,
+          "binance_proxy": {
+            "orders": 14,
+            "available": 14,
+            "5m": {
+              "count": 14,
+              "favorable_pct": 35.71,
+              "avg_forward_pct": -0.0265
+            },
+            "15m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0094
+            },
+            "30m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0421
+            }
+          }
+        },
+        {
+          "day": "2026-11-08",
+          "measurement_start_ts": 1794067200.0,
+          "pnl_usd": -3.5455,
+          "wins": 19,
+          "losses": 8,
+          "pending": 0,
+          "buy_count": 27,
+          "exit_count": 8,
+          "stop_exit_count": 8,
+          "decision_count": 43535,
+          "skip_risk_count": 654,
+          "stale_signal_count": 2,
+          "avg_entry_t_remaining_sec": 130.46,
+          "binance_proxy": {
+            "orders": 27,
+            "available": 27,
+            "5m": {
+              "count": 27,
+              "favorable_pct": 51.85,
+              "avg_forward_pct": -0.0057
+            },
+            "15m": {
+              "count": 27,
+              "favorable_pct": 59.26,
+              "avg_forward_pct": 0.0032
+            },
+            "30m": {
+              "count": 27,
+              "favorable_pct": 66.67,
+              "avg_forward_pct": 0.0293
+            }
+          }
+        },
+        {
+          "day": "2026-11-07",
+          "measurement_start_ts": 1793980800.0,
+          "pnl_usd": -3.5621,
+          "wins": 41,
+          "losses": 15,
+          "pending": 0,
+          "buy_count": 56,
+          "exit_count": 15,
+          "stop_exit_count": 15,
+          "decision_count": 38253,
+          "skip_risk_count": 436,
+          "stale_signal_count": 6,
+          "avg_entry_t_remaining_sec": 128.84,
+          "binance_proxy": {
+            "orders": 56,
+            "available": 56,
+            "5m": {
+              "count": 56,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": 0.0048
+            },
+            "15m": {
+              "count": 56,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": 0.009
+            },
+            "30m": {
+              "count": 56,
+              "favorable_pct": 57.14,
+              "avg_forward_pct": 0.0189
+            }
+          }
+        },
+        {
+          "day": "2026-11-06",
+          "measurement_start_ts": 1793894400.0,
+          "pnl_usd": -3.1022,
+          "wins": 29,
+          "losses": 15,
+          "pending": 0,
+          "buy_count": 44,
+          "exit_count": 15,
+          "stop_exit_count": 15,
+          "decision_count": 41312,
+          "skip_risk_count": 1275,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 132.72,
+          "binance_proxy": {
+            "orders": 44,
+            "available": 44,
+            "5m": {
+              "count": 44,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": 0.0026
+            },
+            "15m": {
+              "count": 44,
+              "favorable_pct": 54.55,
+              "avg_forward_pct": 0.0261
+            },
+            "30m": {
+              "count": 44,
+              "favorable_pct": 47.73,
+              "avg_forward_pct": -0.0026
+            }
+          }
+        },
+        {
+          "day": "2026-11-05",
+          "measurement_start_ts": 1793808000.0,
+          "pnl_usd": -3.7151,
+          "wins": 9,
+          "losses": 7,
+          "pending": 0,
+          "buy_count": 14,
+          "exit_count": 7,
+          "stop_exit_count": 7,
+          "decision_count": 43810,
+          "skip_risk_count": 1517,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 130.07,
+          "binance_proxy": {
+            "orders": 14,
+            "available": 14,
+            "5m": {
+              "count": 14,
+              "favorable_pct": 57.14,
+              "avg_forward_pct": 0.0171
+            },
+            "15m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0121
+            },
+            "30m": {
+              "count": 14,
+              "favorable_pct": 50.0,
+              "avg_forward_pct": -0.0069
+            }
+          }
+        },
+        {
+          "day": "2026-11-04",
+          "measurement_start_ts": 1793721600.0,
+          "pnl_usd": 7.4265,
+          "wins": 109,
+          "losses": 30,
+          "pending": 0,
+          "buy_count": 141,
+          "exit_count": 30,
+          "stop_exit_count": 30,
+          "decision_count": 28250,
+          "skip_risk_count": 0,
+          "stale_signal_count": 1,
+          "avg_entry_t_remaining_sec": 130.47,
+          "binance_proxy": {
+            "orders": 141,
+            "available": 78,
+            "5m": {
+              "count": 78,
+              "favorable_pct": 41.03,
+              "avg_forward_pct": 0.0233
+            },
+            "15m": {
+              "count": 78,
+              "favorable_pct": 42.31,
+              "avg_forward_pct": 0.1138
+            },
+            "30m": {
+              "count": 78,
+              "favorable_pct": 42.31,
+              "avg_forward_pct": 0.1676
+            }
+          }
+        },
+        {
+          "day": "2026-11-03",
+          "measurement_start_ts": 1793635200.0,
+          "pnl_usd": -3.5198,
+          "wins": 37,
+          "losses": 17,
+          "pending": 0,
+          "buy_count": 54,
+          "exit_count": 17,
+          "stop_exit_count": 17,
+          "decision_count": 40095,
+          "skip_risk_count": 1024,
+          "stale_signal_count": 0,
+          "avg_entry_t_remaining_sec": 131.57,
+          "binance_proxy": {
+            "orders": 54,
+            "available": 0,
+            "5m": {
+              "count": 0
+            },
+            "15m": {
+              "count": 0
+            },
+            "30m": {
+              "count": 0
+            }
+          }
+        }
+      ],
+      "integrity": "ok"
+    }
+  },
+  "p2_metrics": [
+    "net_pnl_usd",
+    "win_loss",
+    "stop_exit_rate",
+    "avg_entry_t_remaining_sec",
+    "skip_risk_count",
+    "stale_signal_count",
+    "binance_proxy_forward_5m_15m_30m",
+    "config_hash",
+    "db_integrity"
+  ]
+}
