@@ -1,0 +1,54 @@
+{
+    "schema":  1,
+    "message":  "20261205最终备份保存版",
+    "captured_at":  "2026-12-05T05:59:20Z",
+    "hosts":  [
+                  {
+                      "role":  "python",
+                      "host":  "18.176.76.127",
+                      "project":  "/home/ec2-user/hustlecoin-cex/hustlecoin-cex",
+                      "archive":  "python/python.tar.gz.part000",
+                      "archive_size":  7622332,
+                      "archive_sha256":  "26efd84d404e22ac2fce200610d6a9e97523ecf7219ef97956d9673fef21e644",
+                      "archive_entry_count":  1205,
+                      "services":  "cex-business.service active/running MainPID=1785 NRestarts=0; cex-worker.service active/running MainPID=1786 NRestarts=0",
+                      "static":  {
+                                     "spa_index_sha256":  "3f5a05e6bad87cd5e5f5fe49fc7cd7818bb33acfdc53b1d70bc52077e1ee1b66",
+                                     "admin_spa_index_sha256":  "479d87c760f9370691994b0f2aaad441a9f327df1bd32097e1806ee71f2d6773",
+                                     "spa_asset_count":  505,
+                                     "admin_spa_asset_count":  78
+                                 },
+                      "archive_file_count":  1149
+                  },
+                  {
+                      "role":  "rust",
+                      "host":  "57.181.214.206",
+                      "project":  "/home/ec2-user/hustlecoin-cex/hustlecoin-cex",
+                      "archive":  "rust/rust.tar.gz.part000",
+                      "archive_size":  1181440,
+                      "archive_sha256":  "15f8297f6374188423aab777947945c64b1860a4afd6d54da6aec4755e8b254a",
+                      "archive_entry_count":  50,
+                      "services":  "cex-engine.service active/running MainPID=1651 NRestarts=0",
+                      "cex_engine_sha256":  "28c2536deabacf020b0996b1164704290350db7760e2bd9ebdd5aaa9d4ac41d4",
+                      "archive_file_count":  43
+                  }
+              ],
+    "domains":  [
+                    "coin.hustle2026.xyz",
+                    "coinadmin.hustle2026.xyz"
+                ],
+    "excluded":  [
+                     "credentials and environment files",
+                     "databases",
+                     "runtime market/log data",
+                     "Python caches and node_modules",
+                     "Rust target build cache",
+                     "historical backup directories"
+                 ],
+    "artifacts":  {
+                      "python":  "python/python.tar.gz.part000",
+                      "rust":  "rust/rust.tar.gz.part000",
+                      "python_meta":  "python/meta",
+                      "rust_meta":  "rust/meta"
+                  }
+}

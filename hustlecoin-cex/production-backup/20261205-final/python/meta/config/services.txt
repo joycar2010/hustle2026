@@ -1,0 +1,13 @@
+MainPID=1785
+NRestarts=0
+WorkingDirectory=/home/ec2-user/coin-project/python-business
+Id=cex-business.service
+ActiveState=active
+SubState=running
+
+MainPID=1786
+NRestarts=0
+WorkingDirectory=/home/ec2-user/coin-project/python-business
+Id=cex-worker.service
+ActiveState=active
+SubState=running

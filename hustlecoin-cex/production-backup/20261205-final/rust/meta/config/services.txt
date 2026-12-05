@@ -1,0 +1,6 @@
+MainPID=1651
+NRestarts=0
+WorkingDirectory=/home/ec2-user/coin-project/rust-engine
+Id=cex-engine.service
+ActiveState=active
+SubState=running
