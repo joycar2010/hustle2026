@@ -1,0 +1,26 @@
+[Unit]
+Description=MIX TradingAgents v0.4.0 loopback Paper adapter
+After=network.target
+
+[Service]
+Type=simple
+User=mixlite
+Group=mixlite
+WorkingDirectory=/opt/mix-lite
+Environment=PYTHONPATH=/opt/mix-lite/src
+Environment=MIX_LITE_TRADINGAGENTS_BIND=127.0.0.1
+Environment=MIX_LITE_TRADINGAGENTS_PORT=9001
+# Optional root-owned provider configuration. Without this file the adapter
+# remains CONNECTED_NO_SIGNAL and never invents a direction.
+EnvironmentFile=-/etc/mix-lite-tradingagents.env
+ExecStart=/usr/bin/python3 /opt/mix-lite/scripts/tradingagents_paper_adapter.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

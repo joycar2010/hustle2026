@@ -1,0 +1,41 @@
+[Unit]
+Description=MIX Lite isolated Paper Shadow backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mixlite
+Group=mixlite
+WorkingDirectory=/opt/mix-lite
+Environment=PYTHONPATH=/opt/mix-lite/src
+Environment=MIX_LITE_BIND=127.0.0.1
+Environment=MIX_LITE_PORT=8787
+Environment=MIX_LITE_WORKSPACE_ID=paper-lite
+Environment=MIX_LITE_BOOK_ID=paper-shadow
+# Public market BBO/1m poller is opt-in. It uses exchange public endpoints
+# only; leave disabled until the operator confirms outbound traffic budget.
+Environment=MIX_LITE_PUBLIC_FEED_ENABLED=0
+Environment=MIX_LITE_FEED_SYMBOLS=BTCUSDT,ETHUSDT
+Environment=MIX_LITE_FEED_POLL_SECONDS=5
+Environment=MIX_LITE_FEED_KLINE_SECONDS=60
+Environment=MIX_LITE_FEED_DISCOVERY_SECONDS=300
+Environment=MIX_LITE_FEED_DISCOVERY_LIMIT=10
+Environment=MIX_LITE_FEED_REQUEST_TIMEOUT_SECONDS=8
+Environment=MIX_LITE_TRADINGAGENTS_URL=
+Environment=MIX_LITE_TRADINGAGENTS_POLL_SECONDS=30
+# Optional operator-provisioned token for the Paper Shadow submit endpoint.
+# If the file or variable is absent, proposal submission stays disabled.
+EnvironmentFile=-/etc/mix-lite/paper.env
+ExecStart=/usr/bin/python3 /opt/mix-lite/scripts/serve_mix_lite.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/mix-lite/var
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,161 @@
+{
+    "schema":  1,
+    "message":  "MIX B产品mini测试版",
+    "captured_at":  "2026-12-05T05:33:29Z",
+    "host":  {
+                 "name":  "Mixtest-server",
+                 "ip":  "52.192.245.221",
+                 "hostname":  "ip-172-31-2-22",
+                 "ssh_user":  "ubuntu",
+                 "project_current":  "/opt/mix-lite",
+                 "domains":  [
+                                 "test.hustle2026.xyz"
+                             ]
+             },
+    "current_mix_b_mini":  {
+                               "root":  "/opt/mix-lite",
+                               "archive":  "mix-lite-source-ui.tar.gz",
+                               "file_count":  66,
+                               "source_files":  59,
+                               "archive_size":  126127,
+                               "archive_sha256":  "afcca72cbb67b118a976c047bde6cac1531a4e143a0b7e66572503e3bcb2ccee",
+                               "frontend":  {
+                                                "path":  "/opt/mix-lite/scripts/mix_lite_ui.html",
+                                                "mode":  "embedded HTML",
+                                                "dist_directories_found":  [
+
+                                                                           ]
+                                            },
+                               "backend":  {
+                                               "paths":  [
+                                                             "/opt/mix-lite/scripts",
+                                                             "/opt/mix-lite/src"
+                                                         ],
+                                               "services":  {
+                                                                "mix-lite.service":  {
+                                                                                         "MainPID":  572,
+                                                                                         "active_state":  "active",
+                                                                                         "sub_state":  "running",
+                                                                                         "n_restarts":  0
+                                                                                     },
+                                                                "mix-lite-tradingagents.service":  {
+                                                                                                       "MainPID":  571,
+                                                                                                       "active_state":  "active",
+                                                                                                       "sub_state":  "running",
+                                                                                                       "n_restarts":  0
+                                                                                                   }
+                                                            }
+                                           }
+                           },
+    "legacy_not_current_mix_b":  {
+                                     "root":  "/data/hustle-go",
+                                     "archive":  "legacy-hustle-go-source.tar.gz",
+                                     "source_file_count":  53,
+                                     "archive_size":  67884,
+                                     "archive_sha256":  "c555e1ebc63dffc817f74fa4023c037f2c8b0a0b597ea9c6562f09f9237b1c29",
+                                     "runtime_binary":  "runtime/hustle-go",
+                                     "runtime_size":  43217282,
+                                     "runtime_sha256":  "21059d77b1aac5706810ef5697f3e7c2737525ad0395d1d21c47dca67e972206",
+                                     "service":  {
+                                                     "name":  "hustle-go.service",
+                                                     "active_state":  "inactive",
+                                                     "sub_state":  "dead",
+                                                     "n_restarts":  0
+                                                 }
+                                 },
+    "configs":  {
+                    "files":  [
+                                  "config/nginx/test.hustle2026.xyz.conf",
+                                  "config/systemd/mix-lite.service",
+                                  "config/systemd/mix-lite-tradingagents.service",
+                                  "config/systemd/paper.conf",
+                                  "config/systemd/public-feed.conf",
+                                  "config/systemd/tradingagents.conf",
+                                  "config/systemd/hustle-go.service"
+                              ],
+                    "sensitive_values_redacted":  true
+                },
+    "excluded":  [
+                     "credentials",
+                     "passwords",
+                     "API keys",
+                     "environment files and runtime secrets",
+                     "databases",
+                     "/opt/mix-lite/var runtime state",
+                     "Python __pycache__",
+                     "historical backups",
+                     "old Go binaries"
+                 ],
+    "files":  [
+                  {
+                      "path":  "config/capture.txt",
+                      "size":  57,
+                      "sha256":  "49192762578a502a7852b0d220a5ddc84c6113207f6f28f5231972758c69b8f0"
+                  },
+                  {
+                      "path":  "config/nginx/test.hustle2026.xyz.conf",
+                      "size":  1147,
+                      "sha256":  "582ba93f16051131c6ef6615967c0e37859889379f748ca0145f77712e90bf14"
+                  },
+                  {
+                      "path":  "config/services.txt",
+                      "size":  356,
+                      "sha256":  "f35c7800bd03d747d9fa4c36cd8b2c077138a69b4f75983fa004aae210f6eb1f"
+                  },
+                  {
+                      "path":  "config/systemd/hustle-go.service",
+                      "size":  742,
+                      "sha256":  "884a170bbd31e3936b2405e08cef18969752d4f2bec06d663c4fb79bdbce2f41"
+                  },
+                  {
+                      "path":  "config/systemd/mix-lite.service",
+                      "size":  1438,
+                      "sha256":  "37c7bb55fa29db62909231a692926a92e08d790199f1f31a24f5c91a6a5647f3"
+                  },
+                  {
+                      "path":  "config/systemd/mix-lite-tradingagents.service",
+                      "size":  765,
+                      "sha256":  "91c152a868f24ff6d6ca4a6426d12f23286b23404f64ac0faf7ecd1debb4c699"
+                  },
+                  {
+                      "path":  "config/systemd/paper.conf",
+                      "size":  50,
+                      "sha256":  "cfa9edc402218a1ecb3fe9e685ba97bc9c06ea62ffa11a0f97a118f2ef478acf"
+                  },
+                  {
+                      "path":  "config/systemd/public-feed.conf",
+                      "size":  409,
+                      "sha256":  "e29029da06858a6b263f3a1892bb8975a077889bfee30fed9fe8a120a8b25ea0"
+                  },
+                  {
+                      "path":  "config/systemd/tradingagents.conf",
+                      "size":  200,
+                      "sha256":  "87d918f58a077d197c5880e5e741af6e296a56fff512de09965079a86d1fcb58"
+                  },
+                  {
+                      "path":  "legacy-hustle-go-source.tar.gz",
+                      "size":  67884,
+                      "sha256":  "c555e1ebc63dffc817f74fa4023c037f2c8b0a0b597ea9c6562f09f9237b1c29"
+                  },
+                  {
+                      "path":  "mix-lite-source-ui.tar.gz",
+                      "size":  126127,
+                      "sha256":  "afcca72cbb67b118a976c047bde6cac1531a4e143a0b7e66572503e3bcb2ccee"
+                  },
+                  {
+                      "path":  "README.md",
+                      "size":  2356,
+                      "sha256":  "3fda332a8ce4678d9994753c3fe20f176edc7e1b27628b87a5d378f23f05816d"
+                  },
+                  {
+                      "path":  "runtime/hustle-go",
+                      "size":  43217282,
+                      "sha256":  "21059d77b1aac5706810ef5697f3e7c2737525ad0395d1d21c47dca67e972206"
+                  },
+                  {
+                      "path":  "SHA256SUMS.remote.txt",
+                      "size":  1546,
+                      "sha256":  "4ad2ca1a36cf24f04bc4a8ca350a0e8853d100a088edbaf372fa389e89587e53"
+                  }
+              ]
+}
