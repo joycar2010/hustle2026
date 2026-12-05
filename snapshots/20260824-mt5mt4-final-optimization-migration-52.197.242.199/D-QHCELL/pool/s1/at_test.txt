@@ -1,0 +1,4 @@
+initialize: True (1, 'Success')
+trade_allowed(AutoTrading): True
+account: 52940784
+connected=True dlls_allowed=False tradeapi_disabled=False

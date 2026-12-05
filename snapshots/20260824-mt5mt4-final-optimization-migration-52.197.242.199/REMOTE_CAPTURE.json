@@ -1,0 +1,48 @@
+{
+  "source_host": "52.197.242.199",
+  "hostname": "EC2AMAZ-OFS2TK8",
+  "captured_utc": "2026-12-05T03:41:19.8016285Z",
+  "roots": [
+    "C:\\MT5Agent",
+    "D:\\QHMT5",
+    "D:\\QHCELL",
+    "D:\\MT4LAB"
+  ],
+  "counts": {
+    "public": 1735,
+    "sensitive": 31,
+    "exclude": 13690
+  },
+  "excluded_sample": [
+    "D:\\MT4LAB\\agent\\__pycache__\\filebridge.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\__pycache__\\ledger.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\__pycache__\\main.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\logs\\exness.log",
+    "D:\\MT4LAB\\agent\\logs\\ic.log",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\__pycache__\\typing_extensions.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\_distutils_hack\\__init__.py",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\_distutils_hack\\__pycache__\\__init__.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\_distutils_hack\\__pycache__\\override.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\_distutils_hack\\override.py",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\_yaml\\__init__.py",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\_yaml\\__pycache__\\__init__.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\INSTALLER",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\METADATA",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\RECORD",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\REQUESTED",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\WHEEL",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\entry_points.txt",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc-0.0.4.dist-info\\licenses\\LICENSE",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc\\__init__.py",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc\\__pycache__\\__init__.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc\\__pycache__\\main.cpython-311.pyc",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc\\main.py",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_doc\\py.typed",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_types-0.7.0.dist-info\\INSTALLER",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_types-0.7.0.dist-info\\METADATA",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_types-0.7.0.dist-info\\RECORD",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_types-0.7.0.dist-info\\REQUESTED",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_types-0.7.0.dist-info\\WHEEL",
+    "D:\\MT4LAB\\agent\\venv\\Lib\\site-packages\\annotated_types-0.7.0.dist-info\\licenses\\LICENSE"
+  ]
+}
