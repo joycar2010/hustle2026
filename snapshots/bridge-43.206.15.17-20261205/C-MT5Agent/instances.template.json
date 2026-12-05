@@ -1,0 +1,1 @@
+﻿{""<instance-name>"": {""name"": ""<instance-name>"", ""path"": ""<QHMT5_ROOT>/terminals/<instance>/terminal64.exe"", ""account"": ""<MT5_LOGIN>"", ""password_file"": ""<SECRET_STORE>/instances/<instance>/mt5-password.txt"", ""server"": ""<BROKER_SERVER>"", ""bridge_port"": <PORT>}}
