@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart rust engine when hedging pairs config changes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rust-pairs-watch.sh

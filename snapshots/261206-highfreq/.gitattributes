@@ -1,0 +1,2 @@
+# Preserve the exact bytes of backed-up programs and build outputs.
+* -text

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch hedging pairs config every 5 minutes
+
+[Timer]
+OnCalendar=*:3/5
+Persistent=false
+
+[Install]
+WantedBy=timers.target

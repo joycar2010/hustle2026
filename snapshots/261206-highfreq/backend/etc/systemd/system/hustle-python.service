@@ -1,0 +1,20 @@
+[Unit]
+Description=Hustle2026 Python FastAPI Backend
+After=network.target redis-server.service postgresql@16-main.service
+Wants=redis-server.service postgresql@16-main.service
+
+[Service]
+EnvironmentFile=-/etc/hustle2026/mt5-bridge.env
+Type=simple
+User=ubuntu
+WorkingDirectory=/data/hustle2026/backend
+ExecStart=/data/hustle2026/backend/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+EnvironmentFile=/data/hustle2026/backend/.env
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hustle-python
+
+[Install]
+WantedBy=multi-user.target
