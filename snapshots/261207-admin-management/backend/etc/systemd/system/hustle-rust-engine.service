@@ -1,0 +1,22 @@
+[Unit]
+Description=Hustle2026 Rust Market Engine
+After=network.target redis-server.service postgresql@16-main.service
+Wants=redis-server.service postgresql@16-main.service
+
+[Service]
+EnvironmentFile=-/etc/hustle2026/mt5-bridge.env
+Type=simple
+User=ubuntu
+WorkingDirectory=/data/hustle2026/rust-engine
+ExecStart=/data/hustle2026/rust-engine/target/release/cex-engine
+Environment=DATABASE_URL=postgres://postgres:REDACTED_SECRET@127.0.0.1:5432/postgres
+Environment=REDIS_URL=redis://127.0.0.1:6379/0
+Environment=SECRET_KEY=REDACTED_SECRET
+Environment=LISTEN_ADDR=0.0.0.0:8090
+Environment=RUST_LOG=cex_engine=info
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
