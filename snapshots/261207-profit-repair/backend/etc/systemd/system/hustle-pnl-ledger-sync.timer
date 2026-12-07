@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically reconcile verified MT5 PnL ledger
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=30s
+Unit=hustle-pnl-ledger-sync.service
+
+[Install]
+WantedBy=timers.target

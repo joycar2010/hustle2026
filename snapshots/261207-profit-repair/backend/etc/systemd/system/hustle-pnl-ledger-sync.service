@@ -1,0 +1,16 @@
+[Unit]
+Description=Hustle verified MT5 PnL ledger reconciliation
+After=network-online.target postgresql.service redis-server.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/data/hustle2026/backend
+EnvironmentFile=-/etc/hustle2026/mt5-bridge.env
+EnvironmentFile=/data/hustle2026/backend/.env
+Environment=QH_DB_POOL_SIZE=2
+Environment=QH_DB_MAX_OVERFLOW=0
+Environment=QH_DB_POOL_TIMEOUT=2
+ExecStart=/data/hustle2026/backend/venv/bin/python -m app.scripts.pnl_ledger_sync
+TimeoutStartSec=500
+Nice=10

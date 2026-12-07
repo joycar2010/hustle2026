@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "ic_url": "http://172.31.5.62:8026",
+  "ic_symbol": "XAUUSD",
+  "ref_url": "http://172.31.5.62:8886",
+  "ref_symbol": "XAUUSD+",
+  "trip": 0.7,
+  "recover": 0.3,
+  "poll_sec": 0.5,
+  "stale_sec": 5,
+  "heartbeat_sec": 3.0
+}

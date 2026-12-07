@@ -1,0 +1,22 @@
+[Unit]
+Description=Hustle XAU profit portal read-only WebSocket data service
+After=network.target postgresql@16-main.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/data/hustle2026/backend
+EnvironmentFile=/data/hustle2026/backend/.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/env QH_DB_POOL_SIZE=3 QH_DB_MAX_OVERFLOW=0 QH_DB_POOL_TIMEOUT=2 /data/hustle2026/backend/venv/bin/uvicorn app.api.v1.user_data_ws:app --host 127.0.0.1 --port 8019 --workers 1 --ws-max-size 32768 --ws-max-queue 16 --limit-concurrency 64
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=512M
+CPUWeight=50
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
