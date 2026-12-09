@@ -1,0 +1,37 @@
+﻿[
+    {
+        "path":  "D:\\XAU-MT5-Pool\\slots\\Bybit-reserve\\terminal\\terminal64.exe",
+        "bytes":  121825336,
+        "sha256":  "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47",
+        "file_version":  "5.0.0.6230",
+        "reason":  "omitted: GitHub standard blob limit / terminal runtime binary"
+    },
+    {
+        "path":  "D:\\XAU-MT5-Pool\\slots\\IC-reserve-01\\terminal\\terminal64.exe",
+        "bytes":  125286232,
+        "sha256":  "BDC40619AAB30D88F96E7B34C0E81A7EC74D71DC8580898E1DB2AD6191D44B32",
+        "file_version":  "5.0.0.6380",
+        "reason":  "omitted: GitHub standard blob limit / terminal runtime binary"
+    },
+    {
+        "path":  "D:\\XAU-MT5-Pool\\slots\\IC05\\terminal\\terminal64.exe",
+        "bytes":  125286232,
+        "sha256":  "BDC40619AAB30D88F96E7B34C0E81A7EC74D71DC8580898E1DB2AD6191D44B32",
+        "file_version":  "5.0.0.6380",
+        "reason":  "omitted: GitHub standard blob limit / terminal runtime binary"
+    },
+    {
+        "path":  "D:\\XAU-MT5-Pool\\templates\\Bybit\\terminal64.exe",
+        "bytes":  121825336,
+        "sha256":  "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47",
+        "file_version":  "5.0.0.6230",
+        "reason":  "omitted: GitHub standard blob limit / terminal runtime binary"
+    },
+    {
+        "path":  "D:\\XAU-MT5-Pool\\templates\\IC\\terminal64.exe",
+        "bytes":  125286232,
+        "sha256":  "BDC40619AAB30D88F96E7B34C0E81A7EC74D71DC8580898E1DB2AD6191D44B32",
+        "file_version":  "5.0.0.6380",
+        "reason":  "omitted: GitHub standard blob limit / terminal runtime binary"
+    }
+]

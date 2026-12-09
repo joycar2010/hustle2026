@@ -1,0 +1,110 @@
+{
+    "hustle-mt5-mt5-by03":  {
+                                "name":  "hustle-mt5-mt5-by03",
+                                "path":  "D:/QHMT5/terminals/by03/terminal64.exe",
+                                "account":  "3971962",
+                                "business_role":  "trading",
+                                "password_file":  "C:/ProgramData/Testgo/secrets/instances/by03/mt5-password.txt",
+                                "server":  "Bybit-Live-2",
+                                "portable":  true,
+                                "bridge_service":  "hustle-mt5-mt5-by03",
+                                "bridge_dir":  "D:/QHMT5/instances/by03",
+                                "bridge_port":  8003
+                            },
+    "hustle-mt5-mt5-by02":  {
+                                "name":  "hustle-mt5-mt5-by02",
+                                "path":  "D:/QHMT5/terminals/by02/terminal64.exe",
+                                "account":  "6380983",
+                                "business_role":  "trading",
+                                "password_file":  "C:/ProgramData/Testgo/secrets/instances/by02/mt5-password.txt",
+                                "server":  "Bybit-Live-2",
+                                "portable":  true,
+                                "bridge_service":  "hustle-mt5-mt5-by02",
+                                "bridge_dir":  "D:/QHMT5/instances/by02",
+                                "bridge_port":  8002
+                            },
+    "hustle-mt5-mt5-bysys":  {
+                                 "name":  "hustle-mt5-mt5-bysys",
+                                 "path":  "D:/QHMT5/terminals/bysys/terminal64.exe",
+                                 "account":  "2325036",
+                                 "business_role":  "trading",
+                                 "password_file":  "C:/ProgramData/Testgo/secrets/instances/bysys/mt5-password.txt",
+                                 "server":  "Bybit-Live-2",
+                                 "portable":  true,
+                                 "bridge_service":  "hustle-mt5-mt5-bysys",
+                                 "bridge_dir":  "D:/QHMT5/instances/bysys",
+                                 "bridge_port":  8886
+                             },
+    "hustle-mt5-mt5-ic03":  {
+                                "name":  "hustle-mt5-mt5-ic03",
+                                "path":  "D:/QHMT5/terminals/ic03/terminal64.exe",
+                                "account":  "15022679",
+                                "business_role":  "trading",
+                                "password_file":  "C:/ProgramData/Testgo/secrets/instances/ic03/mt5-password.txt",
+                                "server":  "ICMarketsSC-MT5-6",
+                                "portable":  true,
+                                "bridge_service":  "hustle-mt5-mt5-ic03",
+                                "bridge_dir":  "D:/QHMT5/instances/ic03",
+                                "bridge_port":  8023
+                            },
+    "hustle-mt5-mt5-ic02":  {
+                                "name":  "hustle-mt5-mt5-ic02",
+                                "path":  "D:/QHMT5/terminals/ic02/terminal64.exe",
+                                "account":  "15021108",
+                                "business_role":  "trading",
+                                "password_file":  "C:/ProgramData/Testgo/secrets/instances/ic02/mt5-password.txt",
+                                "server":  "ICMarketsSC-MT5-6",
+                                "portable":  true,
+                                "bridge_service":  "hustle-mt5-mt5-ic02",
+                                "bridge_dir":  "D:/QHMT5/instances/ic02",
+                                "bridge_port":  8022
+                            },
+    "hustle-mt5-mt5-ic02-0":  {
+                                  "name":  "hustle-mt5-mt5-ic02-0",
+                                  "path":  "D:/QHMT5/terminals/ic02-0/terminal64.exe",
+                                  "account":  "15047662",
+                                  "business_role":  "trading",
+                                  "password_file":  "C:/ProgramData/Testgo/secrets/instances/ic02-0/mt5-password.txt",
+                                  "server":  "ICMarketsSC-MT5-6",
+                                  "portable":  true,
+                                  "bridge_service":  "hustle-mt5-mt5-ic02-0",
+                                  "bridge_dir":  "D:/QHMT5/instances/ic02-0",
+                                  "bridge_port":  8026
+                              },
+    "hustle-mt5-mt5-ic03-0":  {
+                                  "name":  "hustle-mt5-mt5-ic03-0",
+                                  "path":  "D:/QHMT5/terminals/ic03-0/terminal64.exe",
+                                  "account":  "15018228",
+                                  "business_role":  "trading",
+                                  "password_file":  "C:/ProgramData/Testgo/secrets/instances/ic03-0/mt5-password.txt",
+                                  "server":  "ICMarketsSC-MT5-6",
+                                  "portable":  true,
+                                  "bridge_service":  "hustle-mt5-mt5-ic03-0",
+                                  "bridge_dir":  "D:/QHMT5/instances/ic03-0",
+                                  "bridge_port":  8025
+                              },
+    "hustle-mt5-mt5-icsysnew":  {
+                                    "name":  "hustle-mt5-mt5-icsysnew",
+                                    "path":  "D:/QHMT5/terminals/icsysnew/terminal64.exe",
+                                    "account":  "15018846",
+                                    "business_role":  "trading",
+                                    "password_file":  "C:/ProgramData/Testgo/secrets/instances/icsysnew/mt5-password.txt",
+                                    "server":  "ICMarketsSC-MT5-6",
+                                    "portable":  true,
+                                    "bridge_service":  "hustle-mt5-mt5-icsysnew",
+                                    "bridge_dir":  "D:/QHMT5/instances/icsysnew",
+                                    "bridge_port":  8887
+                                },
+    "hustle-mt5-mt5-ic05":  {
+                                "name":  "hustle-mt5-mt5-ic05",
+                                "path":  "D:/QHMT5/terminals/ic05/terminal64.exe",
+                                "account":  "15050184",
+                                "business_role":  "trading",
+                                "password_file":  "C:\\ProgramData\\Testgo\\secrets\\instances\\ic05\\mt5-password.txt",
+                                "server":  "ICMarketsSC-MT5-6",
+                                "portable":  true,
+                                "bridge_service":  "hustle-mt5-mt5-ic05",
+                                "bridge_dir":  "D:/QHMT5/instances/ic05",
+                                "bridge_port":  8027
+                            }
+}

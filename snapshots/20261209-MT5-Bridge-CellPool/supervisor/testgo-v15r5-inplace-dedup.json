@@ -1,0 +1,629 @@
+{
+    "schema_version":  1,
+    "release_id":  "testgo-unified-bridge-v15r5-inplace-dedup",
+    "source":  {
+                   "public_ip":  "52.198.141.133",
+                   "private_ip":  "172.31.14.113",
+                   "instance_id":  "i-0b298c84b03248a52",
+                   "is_local_machine":  true
+               },
+    "target":  {
+                   "public_ip":  "43.206.15.17",
+                   "private_ip":  "172.31.5.62",
+                   "instance_id":  "i-042fed5ae49481f3a"
+               },
+    "backend":  {
+                    "private_ip":  "172.31.7.207",
+                    "instance_id":  "i-0dac57bfd486532d4"
+                },
+    "windows_firewall_policy":  {
+                                    "mode":  "read_only_assertion",
+                                    "required_rule_display_name":  "Testgo bridge from backend",
+                                    "allowed_remote_addresses":  [
+                                                                     "172.31.7.207"
+                                                                 ],
+                                    "managed_tcp_ports":  [
+                                                              8002,
+                                                              8003,
+                                                              8022,
+                                                              8023,
+                                                              8026,
+                                                              8025,
+                                                              8765,
+                                                              8886,
+                                                              8887
+                                                          ],
+                                    "require_firewall_service_running":  true,
+                                    "require_all_profiles_enabled":  true,
+                                    "require_default_inbound_block":  true,
+                                    "forbid_broad_program_agnostic_allow":  true
+                                },
+    "forbidden_hosts":  [
+                            "52.197.242.199",
+                            "172.31.36.241"
+                        ],
+    "strict_existing_runtime_paths":  true,
+    "new_runtime_directories":  1,
+    "new_bridge_ports":  1,
+    "expected_total_positions":  11,
+    "unused_slots":  [
+                         {
+                             "slot":  "by01",
+                             "port":  8001,
+                             "required_state":  "absent_from_runtime_namespace"
+                         },
+                         {
+                             "slot":  "ic01",
+                             "port":  8021,
+                             "required_state":  "absent_from_runtime_namespace"
+                         },
+                         {
+                             "slot":  "s1",
+                             "port":  8061,
+                             "required_state":  "absent_from_runtime_namespace"
+                         },
+                         {
+                             "slot":  "s2",
+                             "port":  8062,
+                             "required_state":  "absent_from_runtime_namespace"
+                         },
+                         {
+                             "slot":  "s3",
+                             "port":  8063,
+                             "required_state":  "absent_from_runtime_namespace"
+                         },
+                         {
+                             "slot":  "s4",
+                             "port":  8064,
+                             "required_state":  "absent_from_runtime_namespace"
+                         },
+                         {
+                             "slot":  "icsys",
+                             "port":  8888,
+                             "required_state":  "absent_from_runtime_namespace"
+                         }
+                     ],
+    "existing_qh_slot_baseline":  [
+                                      {
+                                          "slot":  "s1",
+                                          "port":  8061,
+                                          "top_level_dir":  "D:\\QHCELL\\pool\\s1",
+                                          "terminal_path":  "D:\\QHCELL\\pool\\s1\\terminal\\terminal64.exe",
+                                          "existing_login":  "52940784",
+                                          "existing_server":  "ICMarketsSC-Demo",
+                                          "disposition":  "already_absent_after_fenced_removal"
+                                      },
+                                      {
+                                          "slot":  "s2",
+                                          "port":  8062,
+                                          "top_level_dir":  "D:\\QHCELL\\pool\\s2",
+                                          "terminal_path":  "D:\\QHCELL\\pool\\s2\\terminal\\terminal64.exe",
+                                          "existing_login":  "",
+                                          "existing_server":  "",
+                                          "disposition":  "already_absent_after_fenced_removal"
+                                      },
+                                      {
+                                          "slot":  "s3",
+                                          "port":  8063,
+                                          "top_level_dir":  "D:\\QHCELL\\pool\\s3",
+                                          "terminal_path":  "D:\\QHCELL\\pool\\s3\\terminal\\terminal64.exe",
+                                          "existing_login":  "277809090",
+                                          "existing_server":  "Exness-MT5Trial5",
+                                          "disposition":  "already_absent_after_fenced_removal"
+                                      },
+                                      {
+                                          "slot":  "s4",
+                                          "port":  8064,
+                                          "top_level_dir":  "D:\\QHCELL\\pool\\s4",
+                                          "terminal_path":  "D:\\QHCELL\\pool\\s4\\terminal\\terminal64.exe",
+                                          "existing_login":  "",
+                                          "existing_server":  "",
+                                          "disposition":  "already_absent_after_fenced_removal"
+                                      }
+                                  ],
+    "disabled_logins":  [
+                            "2163899",
+                            "15016910",
+                            "15015331"
+                        ],
+    "runtime_retirement":  {
+                               "pre_activation_state":  "already_absent_after_fenced_removal",
+                               "archive_root_policy":  "prior_fence_backup_not_owned_by_activation",
+                               "remove_after_success":  [
+                                                            "D:\\QHMT5\\instances\\by01",
+                                                            "D:\\QHMT5\\terminals\\by01",
+                                                            "D:\\QHMT5\\instances\\ic01",
+                                                            "D:\\QHMT5\\terminals\\ic01",
+                                                            "D:\\QHMT5\\instances\\icsys",
+                                                            "D:\\QHMT5\\terminals\\icsys",
+                                                            "D:\\QHCELL\\pool\\s1",
+                                                            "D:\\QHCELL\\pool\\s2",
+                                                            "D:\\QHCELL\\pool\\s3",
+                                                            "D:\\QHCELL\\pool\\s4",
+                                                            "D:\\QHCELL\\pool\\m1",
+                                                            "D:\\QHCELL\\pool\\m2",
+                                                            "D:\\QHCELL\\pool\\m3",
+                                                            "D:\\QHCELL\\pool\\m4",
+                                                            "D:\\MT4LAB\\terminals",
+                                                            "D:\\MT4LAB\\agent",
+                                                            "D:\\MT4LAB\\instances",
+                                                            "D:\\QHMT5\\launch_bridges.ps1"
+                                                        ],
+                               "retired_task_patterns":  [
+                                                             "QHCELL-*",
+                                                             "QHMT5-*",
+                                                             "QH-MT4-*",
+                                                             "QH-Migrate-*",
+                                                             "MT4LAB-*",
+                                                             "Bridge-hustle-mt5-*"
+                                                         ],
+                               "retired_ports":  [
+                                                     8001,
+                                                     8021,
+                                                     8041,
+                                                     8042,
+                                                     8061,
+                                                     8062,
+                                                     8063,
+                                                     8064,
+                                                     8065,
+                                                     8066,
+                                                     8067,
+                                                     8068,
+                                                     8101,
+                                                     8600,
+                                                     8888
+                                                 ]
+                           },
+    "terminal_binary_artifacts":  {
+                                      "bybit":  {
+                                                    "path":  "terminal-binaries/bybit-5.0.0.6230/terminal64.exe",
+                                                    "sha256":  "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47",
+                                                    "bytes":  121825336,
+                                                    "version":  "5.0.0.6230",
+                                                    "file_description":  "MetaTrader 5 Client Terminal",
+                                                    "company_name":  "MetaQuotes Ltd.",
+                                                    "server_artifact":  "bybit-live2/servers.dat",
+                                                    "server_sha256":  "4FB98D77251638CD1B31D2AE4DABF365AF7C3F1DDB90CC61DC7D0DA25DBF36F8",
+                                                    "server_bytes":  58312,
+                                                    "source_login":  "6380983"
+                                                },
+                                      "ic":  {
+                                                 "path":  "terminal-binaries/ic-5.0.0.6140/terminal64.exe",
+                                                 "sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE",
+                                                 "bytes":  121846064,
+                                                 "version":  "5.0.0.6140",
+                                                 "file_description":  "MetaTrader 5 Client Terminal",
+                                                 "company_name":  "MetaQuotes Ltd.",
+                                                 "server_artifact":  "ic-live6/servers.dat",
+                                                 "server_sha256":  "371E0CE7529E6F195577AEF34BFFEB1671E22A281DFFBDFBAA3904F869A15A17",
+                                                 "server_bytes":  73792,
+                                                 "source_login":  "15021108"
+                                             },
+                                      "ic-wade-6230":  {
+                                                           "path":  "terminal-binaries/ic-5.0.0.6230/terminal64.exe",
+                                                           "sha256":  "56D887DA027FC42648E2512DEB3831B0A22E1970B0698D2DE0CBE7CDF2ADBB29",
+                                                           "bytes":  121825368,
+                                                           "version":  "5.0.0.6230",
+                                                           "file_description":  "MetaTrader 5 Client Terminal",
+                                                           "company_name":  "MetaQuotes Ltd.",
+                                                           "server_artifact":  "ic-live6/servers.dat",
+                                                           "server_sha256":  "F5F5DC1A7A1EA7E389649EAA7F0E99027783135FF7F0DBE60253EC5DAC956FEE",
+                                                           "server_bytes":  75120,
+                                                           "source_login":  "15047662"
+                                                       },
+                                      "ic-ic03-6182":  {
+                                                           "path":  "terminal-binaries/ic-5.0.0.6182/terminal64.exe",
+                                                           "sha256":  "23D37C86100CD5418E3BEDB1E3A11B3B72EB658A632DD3F3BB773DA916686E82",
+                                                           "bytes":  121728728,
+                                                           "version":  "5.0.0.6182",
+                                                           "file_description":  "MetaTrader 5 Client Terminal",
+                                                           "company_name":  "MetaQuotes Ltd.",
+                                                           "server_artifact":  "ic-live6/servers.dat",
+                                                           "server_sha256":  "DB2D2F6B484E69F869D55DF2001EBD82AD0451A019E2C9042087CD2543D9112D",
+                                                           "server_bytes":  74120,
+                                                           "source_login":  "15022679"
+                                                       },
+                                      "ic-ic03-0-6182":  {
+                                                             "path":  "terminal-binaries/ic-5.0.0.6182/terminal64.exe",
+                                                             "sha256":  "23D37C86100CD5418E3BEDB1E3A11B3B72EB658A632DD3F3BB773DA916686E82",
+                                                             "bytes":  121728728,
+                                                             "version":  "5.0.0.6182",
+                                                             "file_description":  "MetaTrader 5 Client Terminal",
+                                                             "company_name":  "MetaQuotes Ltd.",
+                                                             "server_artifact":  "ic-live6/servers.dat",
+                                                             "server_sha256":  "3D8333233CAF1E74B8EC6DAB83B73C8DD68604B820B2A3F847FD05C845895E92",
+                                                             "server_bytes":  74136,
+                                                             "source_login":  "15018228"
+                                                         },
+                                      "ic-ic05-6380":  {
+                                                           "path":  "XAU-MT5-Pool/slots/IC05/terminal/terminal64.exe",
+                                                           "sha256":  "BDC40619AAB30D88F96E7B34C0E81A7EC74D71DC8580898E1DB2AD6191D44B32",
+                                                           "bytes":  125286232,
+                                                           "version":  "5.0.0.6380",
+                                                           "file_description":  "MetaTrader 5 Client Terminal",
+                                                           "company_name":  "MetaQuotes Ltd.",
+                                                           "server_artifact":  "ic-live6/servers.dat",
+                                                           "server_sha256":  "2E2915E21E3BD8551B0EC89955EB3AC91C17F377A737284B46EF110FE2988BF7",
+                                                           "server_bytes":  77536,
+                                                           "source_login":  "15050184"
+                                                       }
+                                  },
+    "terminal_state_reset":  {
+                                 "mode":  "archive_whole_paths_before_reuse",
+                                 "paths":  [
+                                               "Bases",
+                                               "Logs",
+                                               "MQL5/Logs",
+                                               "MQL5/Profiles",
+                                               "Config/accounts.dat"
+                                           ],
+                                 "forbid_cache_file_copy":  [
+                                                                ".hcc",
+                                                                ".tkc"
+                                                            ],
+                                 "recent_history_destination":  "logs/migration-history-7d"
+                             },
+    "identity_policy":  {
+                            "key_fields":  [
+                                               "login",
+                                               "server",
+                                               "business_role"
+                                           ],
+                            "required_owner_count":  1,
+                            "reused_in_place":  [
+                                                    {
+                                                        "login":  "3971962",
+                                                        "server":  "Bybit-Live-2",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "by03"
+                                                    },
+                                                    {
+                                                        "login":  "6380983",
+                                                        "server":  "Bybit-Live-2",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "by02"
+                                                    },
+                                                    {
+                                                        "login":  "2325036",
+                                                        "server":  "Bybit-Live-2",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "bysys"
+                                                    },
+                                                    {
+                                                        "login":  "15022679",
+                                                        "server":  "ICMarketsSC-MT5-6",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "ic03"
+                                                    },
+                                                    {
+                                                        "login":  "15021108",
+                                                        "server":  "ICMarketsSC-MT5-6",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "ic02"
+                                                    },
+                                                    {
+                                                        "login":  "15047662",
+                                                        "server":  "ICMarketsSC-MT5-6",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "ic02-0"
+                                                    },
+                                                    {
+                                                        "login":  "15018228",
+                                                        "server":  "ICMarketsSC-MT5-6",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "ic03-0"
+                                                    },
+                                                    {
+                                                        "login":  "15018846",
+                                                        "server":  "ICMarketsSC-MT5-6",
+                                                        "business_role":  "trading",
+                                                        "target_slot":  "icsysnew"
+                                                    }
+                                                ],
+                            "tombstones":  [
+                                               {
+                                                   "login":  "2163899",
+                                                   "server":  "Bybit-Live-3",
+                                                   "business_role":  "trading",
+                                                   "former_slot":  "by01"
+                                               },
+                                               {
+                                                   "login":  "15016910",
+                                                   "server":  "ICMarketsSC-MT5-6",
+                                                   "business_role":  "trading",
+                                                   "former_slot":  "ic01"
+                                               },
+                                               {
+                                                   "login":  "15015331",
+                                                   "server":  "ICMarketsSC-MT5-6",
+                                                   "business_role":  "quote_only",
+                                                   "former_slot":  "icsys"
+                                               }
+                                           ],
+                            "pre_activation_owners":  [
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\by01",
+                                                              "login":  "2163899",
+                                                              "server":  "Bybit-Live-3",
+                                                              "business_role":  "trading",
+                                                              "port":  8001,
+                                                              "disposition":  "already_absent_after_fenced_removal"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\by02",
+                                                              "login":  "6380983",
+                                                              "server":  "Bybit-Live-2",
+                                                              "business_role":  "trading",
+                                                              "port":  8002,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\by03",
+                                                              "login":  "3971962",
+                                                              "server":  "Bybit-Live-2",
+                                                              "business_role":  "trading",
+                                                              "port":  8003,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\bysys",
+                                                              "login":  "2325036",
+                                                              "server":  "Bybit-Live-2",
+                                                              "business_role":  "quote_only",
+                                                              "port":  8886,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\ic01",
+                                                              "login":  "15016910",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "trading",
+                                                              "port":  8021,
+                                                              "disposition":  "already_absent_after_fenced_removal"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\ic02",
+                                                              "login":  "15021108",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "trading",
+                                                              "port":  8022,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\ic03",
+                                                              "login":  "15022679",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "trading",
+                                                              "port":  8023,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\ic02-0",
+                                                              "login":  "15047662",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "trading",
+                                                              "port":  8026,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\ic03-0",
+                                                              "login":  "15018228",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "trading",
+                                                              "port":  8025,
+                                                              "disposition":  "reuse_in_place"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\icsys",
+                                                              "login":  "15015331",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "quote_only",
+                                                              "port":  8888,
+                                                              "disposition":  "already_absent_after_fenced_removal"
+                                                          },
+                                                          {
+                                                              "instance_dir":  "D:\\QHMT5\\instances\\icsysnew",
+                                                              "login":  "15018846",
+                                                              "server":  "ICMarketsSC-MT5-6",
+                                                              "business_role":  "trading",
+                                                              "port":  8887,
+                                                              "disposition":  "reuse_in_place"
+                                                          }
+                                                      ]
+                        },
+    "instances":  [
+                      {
+                          "source_name":  "by03",
+                          "service_name":  "hustle-mt5-mt5-by03",
+                          "target_slot":  "by03",
+                          "family":  "bybit",
+                          "port":  8003,
+                          "login":  "3971962",
+                          "server":  "Bybit-Live-2",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD+",
+                          "instance_dir":  "D:\\QHMT5\\instances\\by03",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\by03\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-bybit\\Scripts\\python.exe",
+                          "expected_positions":  5,
+                          "position_sha256":  "C056D820E7A4CDB8711FA414E2F37219F82992DBBF0B8727AE6917C58E8A1F02",
+                          "source_main_sha256":  "E2E8F0A376077401049C8077536EE8651E059B099F81FD6EF9450BD736B5604C",
+                          "main_sha256":  "86681F9CCE9703C82C043C44ED49925B56D87C1BEE28405C7BF7BDA62E1FC0DA",
+                          "close_priority":  "ipc_trade_gate",
+                          "required_server_artifact":  "bybit-live2/servers.dat",
+                          "required_terminal_sha256":  "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47"
+                      },
+                      {
+                          "source_name":  "by02",
+                          "service_name":  "hustle-mt5-mt5-by02",
+                          "target_slot":  "by02",
+                          "family":  "bybit",
+                          "port":  8002,
+                          "login":  "6380983",
+                          "server":  "Bybit-Live-2",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD+",
+                          "instance_dir":  "D:\\QHMT5\\instances\\by02",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\by02\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-bybit\\Scripts\\python.exe",
+                          "expected_positions":  5,
+                          "position_sha256":  "8282BE5AE0522325C5340DEE46C2E90F9E2E61518C076FEA60F58090B66F7837",
+                          "source_main_sha256":  "072484ABE1B3285F48419701729A1DB39B9B35D4A41C0A5DEB874E6E3A5EB154",
+                          "main_sha256":  "7239BD7B933C796C66F6E0A74A685D16E74B1A6700E114AC30B07541CAE719AD",
+                          "close_priority":  "ipc_trade_gate",
+                          "required_server_artifact":  "bybit-live2/servers.dat",
+                          "required_terminal_sha256":  "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47"
+                      },
+                      {
+                          "source_name":  "bysys",
+                          "service_name":  "hustle-mt5-mt5-bysys",
+                          "target_slot":  "bysys",
+                          "family":  "bybit",
+                          "port":  8886,
+                          "login":  "2325036",
+                          "server":  "Bybit-Live-2",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD+",
+                          "instance_dir":  "D:\\QHMT5\\instances\\bysys",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\bysys\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-bybit\\Scripts\\python.exe",
+                          "expected_positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "source_main_sha256":  "37E2773E1385449044C2A8D9E00F67037CF60D64905FF2439214043AB703C642",
+                          "main_sha256":  "1C312AF0F541B7E1EC1BF4A622A02CF81D2D60A90A9B85D4B0D380E1F960BBFB",
+                          "close_priority":  "existing_bridge_semantics",
+                          "required_server_artifact":  "bybit-live2/servers.dat",
+                          "required_terminal_sha256":  "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47"
+                      },
+                      {
+                          "source_name":  "ic03",
+                          "service_name":  "hustle-mt5-mt5-ic03",
+                          "target_slot":  "ic03",
+                          "family":  "ic-ic03-6182",
+                          "port":  8023,
+                          "login":  "15022679",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD",
+                          "instance_dir":  "D:\\QHMT5\\instances\\ic03",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\ic03\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-ic\\Scripts\\python.exe",
+                          "expected_positions":  1,
+                          "position_sha256":  "47894EE0399F8BECE02F0DBDE33F3615198375031C37F36B07B4FA7184F1BE3C",
+                          "source_main_sha256":  "B7F695555563CC3763CB635B4F79D59AD9AAC798CA4C5967BBA52F66BC3CB259",
+                          "main_sha256":  "742167152333246F7D19398A428E456CDE5A141D0717F6B7643A7F561D0EC62E",
+                          "close_priority":  "ipc_trade_gate",
+                          "required_server_artifact":  "ic-live6/servers.dat",
+                          "required_terminal_sha256":  "23D37C86100CD5418E3BEDB1E3A11B3B72EB658A632DD3F3BB773DA916686E82"
+                      },
+                      {
+                          "source_name":  "ic02",
+                          "service_name":  "hustle-mt5-mt5-ic02",
+                          "target_slot":  "ic02",
+                          "family":  "ic",
+                          "port":  8022,
+                          "login":  "15021108",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD",
+                          "instance_dir":  "D:\\QHMT5\\instances\\ic02",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\ic02\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-ic\\Scripts\\python.exe",
+                          "expected_positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "source_main_sha256":  "B7F695555563CC3763CB635B4F79D59AD9AAC798CA4C5967BBA52F66BC3CB259",
+                          "main_sha256":  "742167152333246F7D19398A428E456CDE5A141D0717F6B7643A7F561D0EC62E",
+                          "close_priority":  "ipc_trade_gate",
+                          "required_server_artifact":  "ic-live6/servers.dat",
+                          "required_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE"
+                      },
+                      {
+                          "source_name":  "ic02-0",
+                          "service_name":  "hustle-mt5-mt5-ic02-0",
+                          "target_slot":  "ic02-0",
+                          "family":  "ic-wade-6230",
+                          "port":  8026,
+                          "login":  "15047662",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD",
+                          "instance_dir":  "D:\\QHMT5\\instances\\ic02-0",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\ic02-0\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-ic\\Scripts\\python.exe",
+                          "expected_positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "source_main_sha256":  "A00FA9ED51C553071D2E19CD9D0D247731A37F3A9926D2B5BB3AFE5C9254C583",
+                          "main_sha256":  "E74D4669B81040C5026984A195D5D91A2CC858FE2CB4C2B29E9F2C23ED856606",
+                          "close_priority":  "single_trade_executor",
+                          "required_server_artifact":  "ic-live6/servers.dat",
+                          "required_terminal_sha256":  "56D887DA027FC42648E2512DEB3831B0A22E1970B0698D2DE0CBE7CDF2ADBB29"
+                      },
+                      {
+                          "source_name":  "ic03-0",
+                          "service_name":  "hustle-mt5-mt5-ic03-0",
+                          "target_slot":  "ic03-0",
+                          "family":  "ic-ic03-0-6182",
+                          "port":  8025,
+                          "login":  "15018228",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD",
+                          "instance_dir":  "D:\\QHMT5\\instances\\ic03-0",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\ic03-0\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-ic\\Scripts\\python.exe",
+                          "expected_positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "source_main_sha256":  "634284EDA035AA92EAF0D74F922751C4A19209FF1EC7448CB719B41453691815",
+                          "main_sha256":  "CF558CFFF8BD2CBB942AEFB99AD580A28EC067BA5F92FAF237754AAB0E7EB810",
+                          "close_priority":  "single_trade_executor",
+                          "required_server_artifact":  "ic-live6/servers.dat",
+                          "required_terminal_sha256":  "23D37C86100CD5418E3BEDB1E3A11B3B72EB658A632DD3F3BB773DA916686E82"
+                      },
+                      {
+                          "source_name":  "icsysnew",
+                          "service_name":  "hustle-mt5-mt5-icsysnew",
+                          "target_slot":  "icsysnew",
+                          "family":  "ic",
+                          "port":  8887,
+                          "login":  "15018846",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD",
+                          "instance_dir":  "D:\\QHMT5\\instances\\icsysnew",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\icsysnew\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-ic\\Scripts\\python.exe",
+                          "expected_positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "source_main_sha256":  "D2DC00B407B258F2BD9360CDB5834BF0C9767B1EC101449497E04A3AB357DD90",
+                          "main_sha256":  "F328DC9E5FAA957003DC8B7B15F460047AE10EDC4E1121676D1E22347329B978",
+                          "close_priority":  "single_trade_executor",
+                          "required_server_artifact":  "ic-live6/servers.dat",
+                          "required_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE"
+                      },
+                      {
+                          "source_name":  "ic05",
+                          "service_name":  "hustle-mt5-mt5-ic05",
+                          "target_slot":  "ic05",
+                          "family":  "ic-ic05-6380",
+                          "port":  8027,
+                          "login":  "15050184",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "business_role":  "trading",
+                          "symbol":  "XAUUSD",
+                          "instance_dir":  "D:\\QHMT5\\instances\\ic05",
+                          "terminal_path":  "D:\\QHMT5\\terminals\\ic05\\terminal64.exe",
+                          "python_path":  "D:\\QHMT5\\runtime\\releases\\v1\\venv-ic\\Scripts\\python.exe",
+                          "expected_positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "source_main_sha256":  "742167152333246F7D19398A428E456CDE5A141D0717F6B7643A7F561D0EC62E",
+                          "main_sha256":  "742167152333246F7D19398A428E456CDE5A141D0717F6B7643A7F561D0EC62E",
+                          "close_priority":  "single_trade_executor",
+                          "required_server_artifact":  "ic-live6/servers.dat",
+                          "required_terminal_sha256":  "BDC40619AAB30D88F96E7B34C0E81A7EC74D71DC8580898E1DB2AD6191D44B32"
+                      }
+                  ],
+    "broker_baseline_evidence_manifest_sha256":  "B45D31B7735874BDD6E15A0EF0EB6D522CE28C795B6AF6FA7715A582F9E4DE10",
+    "broker_baseline_summary_sha256":  "9EDA0D52C8BCC2AEDF6230FED85B5975C4D65A53E50B20E0E5A2CE173543FE82",
+    "broker_baseline_window_end_utc":  "2026-09-03T23:58:42.0000000Z"
+}

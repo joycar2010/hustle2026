@@ -1,0 +1,211 @@
+{
+    "schema_version":  2,
+    "created_utc":  "2026-09-01T22:48:28.9859497Z",
+    "source":  {
+                   "public_ip":  "52.198.141.133",
+                   "private_ip":  "172.31.14.113",
+                   "computer":  "EC2AMAZ-31MJ3VQ",
+                   "instance_id":  "i-0b298c84b03248a52"
+               },
+    "target":  {
+                   "public_ip":  "43.206.15.17",
+                   "private_ip":  "172.31.5.62",
+                   "computer":  "EC2AMAZ-2SH9D10",
+                   "instance_id":  "i-042fed5ae49481f3a",
+                   "root":  "D:\\QHMT5"
+               },
+    "recent_days":  7,
+    "allow_unavailable_instances":  [
+
+                                    ],
+    "new_target_directories":  6,
+    "active_instances":  8,
+    "instances":  [
+                      {
+                          "name":  "by02",
+                          "disposition":  "new",
+                          "service":  "hustle-mt5-mt5-by02",
+                          "family":  "bybit",
+                          "port":  8002,
+                          "login":  "6380983",
+                          "server":  "Bybit-Live-2",
+                          "source_main_sha256":  "072484ABE1B3285F48419701729A1DB39B9B35D4A41C0A5DEB874E6E3A5EB154",
+                          "staged_main_sha256":  "072484ABE1B3285F48419701729A1DB39B9B35D4A41C0A5DEB874E6E3A5EB154",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "90AA76963946FEC40B79990EDCB0E74E8B015EF801703DCCE40D12CA29B75400",
+                          "target_terminal_template":  "bysys",
+                          "idempotency_exported":  true,
+                          "idempotency_sha256":  "953324D0C1BCCC703764AB3635704A6346E91418E234E81700A0CD7DD77DE70E",
+                          "healthy":  true,
+                          "positions":  8,
+                          "position_sha256":  "5472A420C21B8A2688D85037F946A8B99C43F518AEA5AB56872C76BA6468DBEA",
+                          "recent_log_files":  11
+                      },
+                      {
+                          "name":  "by03",
+                          "disposition":  "new",
+                          "service":  "hustle-mt5-mt5-by03",
+                          "family":  "bybit",
+                          "port":  8003,
+                          "login":  "3971962",
+                          "server":  "Bybit-Live-2",
+                          "source_main_sha256":  "E2E8F0A376077401049C8077536EE8651E059B099F81FD6EF9450BD736B5604C",
+                          "staged_main_sha256":  "E2E8F0A376077401049C8077536EE8651E059B099F81FD6EF9450BD736B5604C",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "90AA76963946FEC40B79990EDCB0E74E8B015EF801703DCCE40D12CA29B75400",
+                          "target_terminal_template":  "bysys",
+                          "idempotency_exported":  true,
+                          "idempotency_sha256":  "972208700BDB3BA0893CA55D349436232887EC17DBF23222D953FD1C58DA2741",
+                          "healthy":  true,
+                          "positions":  9,
+                          "position_sha256":  "EE333C77E47F25181AF50C5CF86ABFF91A3F832370037DB23362CB4B75CC955F",
+                          "recent_log_files":  10
+                      },
+                      {
+                          "name":  "ic02",
+                          "disposition":  "new",
+                          "service":  "hustle-mt5-mt5-ic02",
+                          "family":  "ic",
+                          "port":  8022,
+                          "login":  "15021108",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "source_main_sha256":  "B7F695555563CC3763CB635B4F79D59AD9AAC798CA4C5967BBA52F66BC3CB259",
+                          "staged_main_sha256":  "B7F695555563CC3763CB635B4F79D59AD9AAC798CA4C5967BBA52F66BC3CB259",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE",
+                          "target_terminal_template":  "icsys",
+                          "idempotency_exported":  false,
+                          "idempotency_sha256":  "",
+                          "healthy":  true,
+                          "positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "recent_log_files":  5
+                      },
+                      {
+                          "name":  "ic03",
+                          "disposition":  "new",
+                          "service":  "hustle-mt5-mt5-ic03",
+                          "family":  "ic",
+                          "port":  8023,
+                          "login":  "15022679",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "source_main_sha256":  "B7F695555563CC3763CB635B4F79D59AD9AAC798CA4C5967BBA52F66BC3CB259",
+                          "staged_main_sha256":  "B7F695555563CC3763CB635B4F79D59AD9AAC798CA4C5967BBA52F66BC3CB259",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE",
+                          "target_terminal_template":  "icsys",
+                          "idempotency_exported":  true,
+                          "idempotency_sha256":  "94658C527BC4C3C8E269952826C7D121B2CAA866F9964A7B49BCFAD573199314",
+                          "healthy":  true,
+                          "positions":  2,
+                          "position_sha256":  "CB52610651FC490090140FF234A48A4DAC05D5C8D25FD9BF8F3F872EB545B456",
+                          "recent_log_files":  3
+                      },
+                      {
+                          "name":  "ic02-0",
+                          "disposition":  "new",
+                          "service":  "hustle-mt5-mt5-ic02-0",
+                          "family":  "ic",
+                          "port":  8024,
+                          "login":  "15017157",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "source_main_sha256":  "A00FA9ED51C553071D2E19CD9D0D247731A37F3A9926D2B5BB3AFE5C9254C583",
+                          "staged_main_sha256":  "A00FA9ED51C553071D2E19CD9D0D247731A37F3A9926D2B5BB3AFE5C9254C583",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE",
+                          "target_terminal_template":  "icsys",
+                          "idempotency_exported":  false,
+                          "idempotency_sha256":  "",
+                          "healthy":  true,
+                          "positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "recent_log_files":  8
+                      },
+                      {
+                          "name":  "ic03-0",
+                          "disposition":  "new",
+                          "service":  "hustle-mt5-mt5-ic03-0",
+                          "family":  "ic",
+                          "port":  8025,
+                          "login":  "15018228",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "source_main_sha256":  "634284EDA035AA92EAF0D74F922751C4A19209FF1EC7448CB719B41453691815",
+                          "staged_main_sha256":  "634284EDA035AA92EAF0D74F922751C4A19209FF1EC7448CB719B41453691815",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE",
+                          "target_terminal_template":  "icsys",
+                          "idempotency_exported":  true,
+                          "idempotency_sha256":  "075D2C065B0D98CE78B5E0572F821AF3CA1878F4135FFE066F68B398929A0063",
+                          "healthy":  true,
+                          "positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "recent_log_files":  3
+                      },
+                      {
+                          "name":  "bysys",
+                          "disposition":  "replace_in_place",
+                          "service":  "hustle-mt5-mt5-bysys",
+                          "family":  "bybit",
+                          "port":  8886,
+                          "login":  "2325036",
+                          "server":  "Bybit-Live-2",
+                          "source_main_sha256":  "37E2773E1385449044C2A8D9E00F67037CF60D64905FF2439214043AB703C642",
+                          "staged_main_sha256":  "37E2773E1385449044C2A8D9E00F67037CF60D64905FF2439214043AB703C642",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "90AA76963946FEC40B79990EDCB0E74E8B015EF801703DCCE40D12CA29B75400",
+                          "target_terminal_template":  "bysys",
+                          "idempotency_exported":  false,
+                          "idempotency_sha256":  "",
+                          "healthy":  true,
+                          "positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "recent_log_files":  3
+                      },
+                      {
+                          "name":  "icsysnew",
+                          "disposition":  "replace_in_place",
+                          "service":  "hustle-mt5-mt5-icsysnew",
+                          "family":  "ic",
+                          "port":  8887,
+                          "login":  "15018846",
+                          "server":  "ICMarketsSC-MT5-6",
+                          "source_main_sha256":  "D2DC00B407B258F2BD9360CDB5834BF0C9767B1EC101449497E04A3AB357DD90",
+                          "staged_main_sha256":  "D2DC00B407B258F2BD9360CDB5834BF0C9767B1EC101449497E04A3AB357DD90",
+                          "requirements_sha256":  "695142F593286CD1FE8E83FA15DDF84B645D6DF08927FA96855B8E6DEFEB3A80",
+                          "source_terminal_sha256":  "231393B603102716600C717CAD7EAABA8CD13F12DABF2DBED3EDF2B193F4FCDE",
+                          "target_terminal_template":  "icsys",
+                          "idempotency_exported":  false,
+                          "idempotency_sha256":  "",
+                          "healthy":  true,
+                          "positions":  0,
+                          "position_sha256":  "4F53CDA18C2BAA0C0354BB5F9A3ECBE5ED12AB4D8E11BA873C2F11161202B945",
+                          "recent_log_files":  10
+                      }
+                  ],
+    "control_scripts":  [
+                            {
+                                "name":  "Testgo-UnifiedBridgeSupervisor.ps1",
+                                "sha256":  "E0A453BED8328242F6CDB86C2438F99D0583BDFBB9AE21D293CAD9EBC033F251"
+                            },
+                            {
+                                "name":  "Testgo-UnifiedBridgeGuardian.ps1",
+                                "sha256":  "8D6B9C5360128F68B1496AB22884BE9AA09FBAB84DB0E09A79DB94BFE62438D6"
+                            },
+                            {
+                                "name":  "Testgo-MT5Agent-main_v3.py",
+                                "sha256":  "7367789D59F3F0A8C4B48BAF9174CCBC3603CD3741C7930A2802A804CC9369BB"
+                            },
+                            {
+                                "name":  "Install-TestgoBridgeMigrationBundle.ps1",
+                                "sha256":  "84FAC7401C83551A360202B6C435FD9532F784D681E3DD8B7F07CDB9EA9D477F"
+                            },
+                            {
+                                "name":  "Invoke-TestgoBridgeTargetCutover.ps1",
+                                "sha256":  "77C27CA49C33220560538F79ACCCF6AED90251BF6F488AD86E465F1322202FA5"
+                            },
+                            {
+                                "name":  "Rollback-TestgoBridgeTargetCutover.ps1",
+                                "sha256":  "AB01D2A6732B007374BA7125FA16B3CE9FD9E4595928EDD1AF22F914DAC9D27C"
+                            }
+                        ]
+}

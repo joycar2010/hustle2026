@@ -1,0 +1,30 @@
+﻿{
+  "schema_version": 1,
+  "executor_enabled": false,
+  "slots": {
+    "ic-reserve-01": {
+      "slot_id": "ic-reserve-01", "broker": "IC", "state": "QUARANTINED", "generation": 0,
+      "service_name": "hustle-mt5-cell-ic-reserve-01", "service_port": 8028,
+      "allowed_servers": ["ICMarketsSC-MT5-6"],
+      "terminal_template": "D:/XAU-MT5-Pool/templates/IC/terminal64.exe",
+      "bridge_template": "D:/QHMT5/instances/ic05/app",
+      "terminal_path": "D:/XAU-MT5-Pool/slots/IC-reserve-01/terminal/terminal64.exe",
+      "deploy_path": "D:/QHMT5/instances/ic-reserve-01",
+      "template_sha256": "742167152333246F7D19398A428E456CDE5A141D0717F6B7643A7F561D0EC62E",
+      "terminal_sha256": "BDC40619AAB30D88F96E7B34C0E81A7EC74D71DC8580898E1DB2AD6191D44B32",
+      "trade_enabled": false
+    },
+    "bybit-reserve-01": {
+      "slot_id": "bybit-reserve-01", "broker": "Bybit", "state": "QUARANTINED", "generation": 0,
+      "service_name": "hustle-mt5-cell-bybit-reserve-01", "service_port": 8004,
+      "allowed_servers": ["Bybit-Live-2"],
+      "terminal_template": "D:/XAU-MT5-Pool/templates/Bybit/terminal64.exe",
+      "bridge_template": "D:/QHMT5/instances/by03/app",
+      "terminal_path": "D:/XAU-MT5-Pool/slots/Bybit-reserve-01/terminal/terminal64.exe",
+      "deploy_path": "D:/QHMT5/instances/bybit-reserve-01",
+      "template_sha256": "E2E8F0A376077401049C8077536EE8651E059B099F81FD6EF9450BD736B5604C",
+      "terminal_sha256": "D92C969E0C141CAD6F4F9083234B841E2DA21862E66B3BBC9B70CBFE5A8E7A47",
+      "trade_enabled": false
+    }
+  }
+}

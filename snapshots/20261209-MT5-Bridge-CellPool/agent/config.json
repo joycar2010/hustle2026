@@ -1,0 +1,74 @@
+{
+    "agent":  {
+                  "host":  "0.0.0.0",
+                  "port":  8765,
+                  "api_key_file":  "C:/ProgramData/Testgo/secrets/agent-api-key.txt"
+              },
+    "backend":  {
+                    "url":  "https://testadmin.hustle2026.xyz",
+                    "username":  "",
+                    "password":  "",
+                    "enabled":  false
+                },
+    "database":  {
+                     "enabled":  false
+                 },
+    "monitoring":  {
+                       "enabled":  true,
+                       "check_interval":  30,
+                       "freeze_threshold":  10,
+                       "cpu_threshold":  95,
+                       "memory_threshold":  90
+                   },
+    "instance_source":  "file",
+    "auto_start_enabled":  false,
+    "allow_bridge_deploy":  false,
+    "supervisor_root":  "D:/QHMT5",
+    "start_denylist":  [
+
+                       ],
+    "start_deny_ports":  [
+                             8001,
+                             8021,
+                             8041,
+                             8042,
+                             8061,
+                             8062,
+                             8063,
+                             8064,
+                             8065,
+                             8066,
+                             8067,
+                             8068,
+                             8101,
+                             8600,
+                             8888
+                         ],
+    "start_deny_logins":  [
+                              "2163899",
+                              "15016910",
+                              "15015331"
+                          ],
+    "bridge_service_ports":  {
+                                 "hustle-mt5-mt5-by03":  8003,
+                                 "hustle-mt5-mt5-by02":  8002,
+                                 "hustle-mt5-mt5-bysys":  8886,
+                                 "hustle-mt5-mt5-ic03":  8023,
+                                 "hustle-mt5-mt5-ic02":  8022,
+                                 "hustle-mt5-mt5-ic02-0":  8026,
+                                 "hustle-mt5-mt5-ic03-0":  8025,
+                                 "hustle-mt5-mt5-icsysnew":  8887,
+                                 "hustle-mt5-mt5-ic05":  8027
+                             },
+    "bridge_service_dirs":  {
+                                "hustle-mt5-mt5-by03":  "D:/QHMT5/instances/by03",
+                                "hustle-mt5-mt5-by02":  "D:/QHMT5/instances/by02",
+                                "hustle-mt5-mt5-bysys":  "D:/QHMT5/instances/bysys",
+                                "hustle-mt5-mt5-ic03":  "D:/QHMT5/instances/ic03",
+                                "hustle-mt5-mt5-ic02":  "D:/QHMT5/instances/ic02",
+                                "hustle-mt5-mt5-ic02-0":  "D:/QHMT5/instances/ic02-0",
+                                "hustle-mt5-mt5-ic03-0":  "D:/QHMT5/instances/ic03-0",
+                                "hustle-mt5-mt5-icsysnew":  "D:/QHMT5/instances/icsysnew",
+                                "hustle-mt5-mt5-ic05":  "D:/QHMT5/instances/ic05"
+                            }
+}
