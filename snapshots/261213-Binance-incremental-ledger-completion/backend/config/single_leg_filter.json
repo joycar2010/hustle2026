@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "min_trade_xau": 0.5,
+  "min_gap_xau": 10.0,
+  "delta_gap_xau": 16.0,
+  "hard_gap_xau": 60.0,
+  "gold_abs_gap_xau": 0.6,
+  "gold_pct_gap": 0.05,
+  "_doc": "单腿告警噪音过滤(热读,5s缓存)。min_trade_xau:本笔A腿成交<此值跳过检测(20260706从1.0降0.5,让0.6附近碎单也触发对账)。min_gap_xau:通用绝对缺口地板(非黄金路径)。delta_gap_xau/hard_gap_xau:P1有向增量/硬兜底(20260706起JSON值真生效,此前加载器漏读恒用默认16/60)。gold_abs_gap_xau/gold_pct_gap:黄金专属地板(20260706)=|币安净持仓+MT5净持仓|>0.6XAU 或 >两腿较大净仓×5% 即弹框+飞书;有向净敞口口径,完全对冲≈0不误报;仅桥查询成功且hedge_multiplier=1时判定;其它品种暂不启用另行调参。enabled=false回退旧abs行为(黄金地板一并关闭)。"
+}
