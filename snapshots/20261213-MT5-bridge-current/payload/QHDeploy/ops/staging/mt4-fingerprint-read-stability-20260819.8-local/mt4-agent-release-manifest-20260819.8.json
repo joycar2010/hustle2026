@@ -1,0 +1,97 @@
+﻿{
+    "schema":  2,
+    "release":  "mt4-fingerprint-read-stability-20260819.8",
+    "build_id":  "mt4-fingerprint-read-stability-20260819.8",
+    "created_at":  "2026-08-19T23:20:00Z",
+    "deployment_status":  "candidate_sealed_not_deployed",
+    "production_mutated":  false,
+    "real_orders_sent":  false,
+    "host":  "43.206.15.17",
+    "private_host":  "172.31.5.62",
+    "ports":  [
+                  8041,
+                  8042,
+                  8065,
+                  8066,
+                  8067,
+                  8068
+              ],
+    "production_before":  {
+                              "build_id":  "mt4-fingerprint-read-stability-20260819.7",
+                              "main.py":  "c7d0bd1db41305520063180063b929b7e79f866f7371df9b05425f6e509e3616",
+                              "filebridge.py":  "117f35904a1f11e8f60ab0d51e8116054a5be1ee9c5f69ef8f8eb3cdda00c3e9",
+                              "ledger.py":  "7a4ebbefb8b3a9c168805f9de6dc90f363a96b696d7c564a88354d7632bb2511"
+                          },
+    "candidate":  {
+                      "main.py":  "40ccf7b8ad22a56c12e8eb5387255929818b41f69b29cdda4f10e21483804aa1",
+                      "filebridge.py":  "117f35904a1f11e8f60ab0d51e8116054a5be1ee9c5f69ef8f8eb3cdda00c3e9",
+                      "ledger.py":  "7a4ebbefb8b3a9c168805f9de6dc90f363a96b696d7c564a88354d7632bb2511",
+                      "deploy_mt4_fingerprint_read_stability_20260819_8.ps1":  "16ebb9e464796569fcd6d27580536d184b18811fdc6f83f83ac0e66fad41826c",
+                      "preflight_mt4_fingerprint_20260819_8.py":  "f9fe41a6da2ad17afb6828a4e77681e861bb16131ecfe2a0d460643bd4fad46b"
+                  },
+    "expected_accounts":  {
+                              "8041":  "31387608",
+                              "8042":  "95297401",
+                              "8065":  "31387661",
+                              "8066":  "95301641",
+                              "8067":  "31387662",
+                              "8068":  "95301642"
+                          },
+    "contract":  {
+                     "tick_required_fields":  [
+                                                  "symbol",
+                                                  "bid",
+                                                  "ask",
+                                                  "time",
+                                                  "age_ms",
+                                                  "snapshot_source"
+                                              ],
+                     "tick_source":  "ea_file",
+                     "tick_max_age_ms":  500,
+                     "account_required_fields":  [
+                                                       "login",
+                                                       "account_snapshot_ts_ms",
+                                                       "account_snapshot_age_ms",
+                                                       "account_snapshot_source",
+                                                       "account_snapshot_stale"
+                                                   ],
+                     "positions_required_fields":  [
+                                                       "snapshot_boot",
+                                                       "snapshot_seq",
+                                                       "snapshot_ts_ms",
+                                                       "snapshot_age_ms",
+                                                       "snapshot_stale",
+                                                       "snapshot_source"
+                                                   ],
+                     "positions_source":  "ea_file",
+                     "positions_max_age_ms":  1000,
+                     "publication_age_source":  "atomic_file_mtime",
+                     "future_publication_rejected":  true,
+                     "future_publication_tolerance_ms":  1000,
+                     "event_loop_wait":  "asyncio.sleep"
+                 },
+    "required_runtime_gates":  {
+                                   "qh_maintenance_owned":  true,
+                                   "all_positions":  0,
+                                   "all_pending_commands":  0,
+                                   "all_ambiguous_ledger_rows":  0,
+                                   "all_execution_queues":  0,
+                                   "all_active_request_ids_empty":  true,
+                                   "all_accounts_match":  true,
+                                   "maintenance_redis_reverse_tunnel_required":  true,
+                                   "mt5_build_unchanged":  "mt5-execution-probe-memory-20260819.6",
+                                   "qh_build_before":  "qh-mt4-fingerprint-compat-20260819.66",
+                                   "state_read_attempts":  5,
+                                   "state_read_backoff_ms":  1.5,
+                                   "terminal_trace_source":  "mt4_agent_result_observed",
+                                   "listener_owner_unique":  true,
+                                   "state_files_fresh":  true,
+                                   "rollback_failed_marker":  "ROLLBACK_FAILED.json"
+                               },
+    "rollback_policy":  {
+                            "source":  "Restore the exact three-file backup and restart all six agents while QH maintenance remains owned.",
+                            "durable_ledgers":  "Never replace or roll back ledger_*.db, WAL, or SHM files.",
+                            "automatic_order_submission":  false,
+                            "failed_rollback":  "Keep maintenance and supervisors quiesced; write ROLLBACK_FAILED.json."
+                        }
+}

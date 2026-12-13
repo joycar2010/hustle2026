@@ -1,0 +1,36 @@
+﻿{
+    "positions":  [
+                      {
+                          "ticket":  1815496559,
+                          "symbol":  "XAUUSD",
+                          "type":  0,
+                          "volume":  0.1,
+                          "price_open":  4427.44,
+                          "price_current":  4328.11,
+                          "profit":  -993.3,
+                          "swap":  -5.78,
+                          "sl":  0.0,
+                          "tp":  0.0,
+                          "margin":  0.0,
+                          "price_liquidation":  0.0,
+                          "time":  1788250909,
+                          "comment":  ""
+                      },
+                      {
+                          "ticket":  1815496732,
+                          "symbol":  "XAUUSD",
+                          "type":  0,
+                          "volume":  0.1,
+                          "price_open":  4426.68,
+                          "price_current":  4328.11,
+                          "profit":  -985.7,
+                          "swap":  -5.78,
+                          "sl":  0.0,
+                          "tp":  0.0,
+                          "margin":  0.0,
+                          "price_liquidation":  0.0,
+                          "time":  1788251049,
+                          "comment":  ""
+                      }
+                  ]
+}
