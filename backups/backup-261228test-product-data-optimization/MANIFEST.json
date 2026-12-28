@@ -1,0 +1,112 @@
+﻿{
+    "backup_label":  "261228test多产品数据优化版",
+    "captured_at_utc":  "2026-12-28T10:01:19Z",
+    "server":  "43.160.244.149",
+    "domain":  "polytest.hustle2026.xyz",
+    "active_release":  "/home/ubuntu/poly261205/release",
+    "dashboard_service":  "poly261205-dashboard.service",
+    "source_included":  [
+                            "backend source: btc5m/",
+                            "frontend source and static assets: web/",
+                            "scripts/",
+                            "ops/",
+                            "tests/",
+                            "requirements and pyproject metadata",
+                            "installed systemd units: /etc/systemd/system/poly261205-*.service",
+                            "unit source copies: /home/ubuntu/poly261205/units/poly261205-*.service",
+                            "nginx virtual host: /etc/nginx/sites-enabled/polytest.hustle2026.xyz"
+                        ],
+    "source_archive_sha256":  "f6e9a201c6638dcb51b8efdeb3cf8de1382d8236fbe5b752aa172b86f4dc70d0",
+    "active_release_dist_directories":  [
+
+                                        ],
+    "excluded":  [
+                     ".env and credential files",
+                     "runtime data/ including SQLite databases and heartbeat JSON",
+                     "Python caches .pytest_cache and __pycache__",
+                     "virtual environments .venv and venv"
+                 ],
+    "database_inventory":  [
+                               {
+                                   "name":  "maker_paper.db",
+                                   "size_bytes":  4341760,
+                                   "sha256":  "f1cce7436cc9ecd5d862daf65ffa516ed6b6ad75956f166d52466fb194ab56b2"
+                               },
+                               {
+                                   "name":  "paper_bnb5m.db",
+                                   "size_bytes":  237404160,
+                                   "sha256":  "93764e3976db44e5ca240ef80222f679914b516e2913b248b40b37df254f0930"
+                               },
+                               {
+                                   "name":  "paper_btc15m.db",
+                                   "size_bytes":  6447104,
+                                   "sha256":  "53a457632602072f4c56a5e66f6341bfc502945fb6b34c2fc154991bab451820"
+                               },
+                               {
+                                   "name":  "paper_btc5m_a_v2.db",
+                                   "size_bytes":  970752,
+                                   "sha256":  "d2fbdd2dce0173277b290bc95b0eb55c359626267bfe1c0091fe192b3fcd6371"
+                               },
+                               {
+                                   "name":  "paper_btc5m_solgate.db",
+                                   "size_bytes":  6500352,
+                                   "sha256":  "5a9279e7a6c71dd2c9326718aad634284c04d1e74e658d24223d71057e57f3c1"
+                               },
+                               {
+                                   "name":  "paper.db",
+                                   "size_bytes":  345587712,
+                                   "sha256":  "42f613184dd321a816a950b1ae1f8ef8fcc18797e5491429ad8e8dac08a87c1d"
+                               },
+                               {
+                                   "name":  "paper_doge5m.db",
+                                   "size_bytes":  6266880,
+                                   "sha256":  "5ecff2d12d29a8e50b7474c2d415555d5bd4de1afdeaa9c560af5a96115bb081"
+                               },
+                               {
+                                   "name":  "paper_eth5m.db",
+                                   "size_bytes":  263725056,
+                                   "sha256":  "1ec01fdd33e7c50cac774257272a66df1541f451f5ec7ae23325c1c229613d5e"
+                               },
+                               {
+                                   "name":  "paper_hype5m.db",
+                                   "size_bytes":  6250496,
+                                   "sha256":  "96afb2c235a2b89462d906285256e9c18339e8b58aa9b5f0cca34b1ebd76106f"
+                               },
+                               {
+                                   "name":  "paper_sol5m.db",
+                                   "size_bytes":  266575872,
+                                   "sha256":  "da984f8dbd8134292556e17965c48e144e7bbdd8684460acbc86aa61358902cf"
+                               },
+                               {
+                                   "name":  "paper_xrp5m.db",
+                                   "size_bytes":  204525568,
+                                   "sha256":  "1e112825c0a3a037d4698430da27ac0933b64271e1edfe7af718552eb5cd06c7"
+                               },
+                               {
+                                   "name":  "split_sell_15m_paper.db",
+                                   "size_bytes":  868352,
+                                   "sha256":  "e54ce42ed502984b9e8a6ec6aca92b67db31720c21a8eb769265edf8e1e1b605"
+                               },
+                               {
+                                   "name":  "split_sell_paper.db",
+                                   "size_bytes":  626688,
+                                   "sha256":  "73c22a22fd7d7d6a7bc520668e6a3e0bc40cef9cc0526130a7d56126d0a3f3b2"
+                               },
+                               {
+                                   "name":  "sports_mm_atp_paper.db",
+                                   "size_bytes":  24576,
+                                   "sha256":  "0b0d4c6f8abe6b72fc015f5c85eeb1de4f33937b0c90e7430e8671df8279fe1d"
+                               },
+                               {
+                                   "name":  "sports_mm_cs_paper.db",
+                                   "size_bytes":  24576,
+                                   "sha256":  "0b0d4c6f8abe6b72fc015f5c85eeb1de4f33937b0c90e7430e8671df8279fe1d"
+                               }
+                           ],
+    "safety":  {
+                   "active_release_dist_found":  false,
+                   "secrets_committed":  false,
+                   "server_files_deleted":  false,
+                   "separate_polyhustle_application_included":  false
+               }
+}
