@@ -5,7 +5,7 @@ import sqlite3
 import os
 import time
 from contextlib import contextmanager
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -190,54 +190,13 @@ def log_order(
 
 
 def unresolved_condition_ids(dry_run: bool) -> list[str]:
-    """Condition ids with a remaining filled position and no resolution."""
-    statuses = effective_order_statuses(dry_run)
-    exit_statuses = effective_exit_statuses(dry_run)
-    placeholders = ",".join("?" for _ in statuses)
-    exit_placeholders = ",".join("?" for _ in exit_statuses)
-    with db() as c:
-        rows = c.execute(
-            "SELECT DISTINCT o.condition_id FROM orders o "
-            "LEFT JOIN resolutions r ON r.condition_id = o.condition_id "
-            "LEFT JOIN ("
-            "  SELECT condition_id, token_id, dry_run, SUM(size) AS exit_size "
-            "  FROM orders "
-            f"  WHERE status IN ({exit_placeholders}) "
-            "  GROUP BY condition_id, token_id, dry_run"
-            ") x ON x.condition_id=o.condition_id AND x.token_id=o.token_id "
-            "AND x.dry_run=o.dry_run "
-            f"WHERE o.status IN ({placeholders}) AND o.side IN ('UP','DOWN') "
-            "AND o.dry_run=? AND r.condition_id IS NULL "
-            "AND COALESCE(x.exit_size, 0) < (o.size - 0.02)",
-            (*exit_statuses, *statuses, int(dry_run)),
-        ).fetchall()
-        return [r[0] for r in rows]
-
+    """Condition ids with an effective FIFO remainder and no resolution."""
+    return list(dict.fromkeys(p["condition_id"] for p in remaining_positions(dry_run)))
 
 def unresolved_with_slug(dry_run: bool) -> list[tuple[str, str]]:
-    """(condition_id, market_slug) pairs with remaining positions to resolve."""
-    statuses = effective_order_statuses(dry_run)
-    exit_statuses = effective_exit_statuses(dry_run)
-    placeholders = ",".join("?" for _ in statuses)
-    exit_placeholders = ",".join("?" for _ in exit_statuses)
-    with db() as c:
-        rows = c.execute(
-            "SELECT DISTINCT o.condition_id, o.market_slug FROM orders o "
-            "LEFT JOIN resolutions r ON r.condition_id = o.condition_id "
-            "LEFT JOIN ("
-            "  SELECT condition_id, token_id, dry_run, SUM(size) AS exit_size "
-            "  FROM orders "
-            f"  WHERE status IN ({exit_placeholders}) "
-            "  GROUP BY condition_id, token_id, dry_run"
-            ") x ON x.condition_id=o.condition_id AND x.token_id=o.token_id "
-            "AND x.dry_run=o.dry_run "
-            f"WHERE o.status IN ({placeholders}) AND o.side IN ('UP','DOWN') "
-            "AND o.dry_run=? AND r.condition_id IS NULL "
-            "AND COALESCE(x.exit_size, 0) < (o.size - 0.02)",
-            (*exit_statuses, *statuses, int(dry_run)),
-        ).fetchall()
-        return [(r[0], r[1]) for r in rows]
-
+    """Markets to resolve, using the same FIFO remainder as positions."""
+    return list(dict.fromkeys((p["condition_id"], p["market_slug"])
+                              for p in remaining_positions(dry_run)))
 
 def has_executed_order(condition_id: str, dry_run: bool) -> bool:
     """True if this mode already has an effective trade for the market."""
@@ -300,34 +259,9 @@ def has_exit_attempt(condition_id: str, dry_run: bool) -> bool:
 
 
 def open_orders_for_market(condition_id: str, dry_run: bool) -> list[dict]:
-    """Filled buys in this market with a remaining unexited share balance."""
-    statuses = effective_order_statuses(dry_run)
-    exit_statuses = effective_exit_statuses(dry_run)
-    placeholders = ",".join("?" for _ in statuses)
-    exit_placeholders = ",".join("?" for _ in exit_statuses)
-    with db() as c:
-        rows = c.execute(
-            "SELECT o.id, o.ts, o.market_slug, o.condition_id, o.token_id, "
-            "o.side, o.entry_rule, "
-            "(o.size - COALESCE(x.exit_size, 0)) AS size, "
-            "o.size AS original_size, COALESCE(x.exit_size, 0) AS exited_size, "
-            "o.price, o.order_id, o.status, o.filled_size, o.dry_run "
-            "FROM orders o LEFT JOIN resolutions r ON r.condition_id=o.condition_id "
-            "LEFT JOIN ("
-            "  SELECT condition_id, token_id, dry_run, SUM(size) AS exit_size "
-            "  FROM orders "
-            f"  WHERE status IN ({exit_placeholders}) "
-            "  GROUP BY condition_id, token_id, dry_run"
-            ") x ON x.condition_id=o.condition_id AND x.token_id=o.token_id "
-            "AND x.dry_run=o.dry_run "
-            f"WHERE o.condition_id=? AND o.dry_run=? AND o.side IN ('UP','DOWN') "
-            f"AND o.status IN ({placeholders}) AND r.condition_id IS NULL "
-            "AND (o.size - COALESCE(x.exit_size, 0)) > 0.02 "
-            "ORDER BY o.ts ASC",
-            (*exit_statuses, condition_id, int(dry_run), *statuses),
-        ).fetchall()
-        return [dict(r) for r in rows]
-
+    """Remaining effective FIFO lots for the stop-loss worker."""
+    lots, _, resolutions = _fifo_ledger(dry_run, condition_id=condition_id)
+    return _remaining_positions(lots, resolutions)
 
 def order_attempts_since(cutoff_ts: float, dry_run: bool) -> int:
     """Count submitted/logged orders for this mode since cutoff_ts."""
@@ -348,184 +282,221 @@ def record_resolution(condition_id: str, winning_token: str) -> None:
         )
 
 
+# The dashboard and risk worker share one accounting day.  The server clock
+# is UTC, while the operator's trading day is Beijing time (UTC+8).  Keep the
+# offset configurable for historical deployments, but default to Beijing so
+# a new process cannot silently fall back to a UTC day.
 TRADING_DAY_UTC_OFFSET_HOURS = float(os.environ.get("TRADING_DAY_UTC_OFFSET_HOURS", "8"))
+TRADING_TIMEZONE = timezone(
+    timedelta(hours=TRADING_DAY_UTC_OFFSET_HOURS),
+    name="Asia/Shanghai",
+)
+POSITION_DUST_SHARES = 0.02
 
 
 def local_day_start_ts(now: Optional[float] = None) -> float:
-    """Start of the current TRADING day (Beijing/UTC+8 by default).
-
-    This is the shared boundary for the dashboard's today-KPIs and the
-    worker's daily loss/profit gates; tune via TRADING_DAY_UTC_OFFSET_HOURS.
-    The host clock stays UTC -- only the accounting day shifts."""
-    offset = TRADING_DAY_UTC_OFFSET_HOURS * 3600.0
-    ts = now if now is not None else time.time()
-    return ((ts + offset) // 86400.0) * 86400.0 - offset
+    """Start of the current Beijing trading day (UTC+8 by default)."""
+    local_now = datetime.fromtimestamp(now if now is not None else time.time(), TRADING_TIMEZONE)
+    return datetime.combine(local_now.date(), dt_time.min, tzinfo=TRADING_TIMEZONE).timestamp()
 
 
-def open_positions_count(dry_run: bool) -> int:
-    """Count distinct condition_ids where we've bought but not yet resolved."""
-    return len(unresolved_condition_ids(dry_run))
+def _fifo_ledger(dry_run: bool, condition_id: Optional[str] = None) -> tuple[list[dict], list[dict], dict]:
+    """Read one consistent ledger and match effective exits to earlier buys.
 
-
-def consecutive_losses(dry_run: bool, limit: int = 10) -> int:
-    """Count consecutive losing resolved markets from most recent backwards."""
-    statuses = effective_order_statuses(dry_run)
-    exit_statuses = effective_exit_statuses(dry_run)
-    placeholders = ",".join("?" for _ in statuses)
-    exit_placeholders = ",".join("?" for _ in exit_statuses)
-    with db() as c:
-        rows = c.execute(
-            "SELECT o.token_id, r.winning_token FROM orders o "
-            "JOIN resolutions r ON r.condition_id=o.condition_id "
-            "LEFT JOIN ("
-            "  SELECT condition_id, token_id, dry_run, SUM(size) AS exit_size "
-            "  FROM orders "
-            f"  WHERE status IN ({exit_placeholders}) "
-            "  GROUP BY condition_id, token_id, dry_run"
-            ") x ON x.condition_id=o.condition_id AND x.token_id=o.token_id "
-            "AND x.dry_run=o.dry_run "
-            f"WHERE o.status IN ({placeholders}) AND o.side IN ('UP','DOWN') AND o.dry_run=? "
-            "AND COALESCE(x.exit_size, 0) < (o.size - 0.02) "
-            "ORDER BY r.resolved_ts DESC LIMIT ?",
-            (*exit_statuses, *statuses, int(dry_run), limit),
-        ).fetchall()
-        streak = 0
-        for token, winner in rows:
-            if token == winner:
-                break
-            streak += 1
-        return streak
-
-
-def realized_pnl_summary_today(dry_run: bool, cutoff: Optional[float] = None, end: Optional[float] = None) -> dict:
-    """Return today's realized PnL using exit time or settlement time.
-
-    A position bought before midnight but settled today is realized today. This
-    is also the accounting basis used by the bot's daily loss gate.
+    `size` is shares; historical `filled_size` stores USDC notional. Failed or
+    unconfirmed exits do not reduce holdings, and a sell never consumes a buy
+    logged after it. Matching always stays within mode, condition, token and side.
     """
-    if cutoff is None:
-        cutoff = local_day_start_ts()
-    end_ts = float("inf") if end is None else float(end)
-    statuses = effective_order_statuses(dry_run)
+    buy_statuses = effective_order_statuses(dry_run)
     exit_statuses = effective_exit_statuses(dry_run)
+    statuses = (*buy_statuses, *exit_statuses)
     placeholders = ",".join("?" for _ in statuses)
-    exit_placeholders = ",".join("?" for _ in exit_statuses)
     with db() as c:
-        buys = c.execute(
-            "SELECT id, ts, condition_id, token_id, side, size, price, "
-            "COALESCE(asset,'BTC') AS asset "
-            "FROM orders "
-            f"WHERE status IN ({placeholders}) AND side IN ('UP','DOWN') "
-            "AND dry_run=? "
-            "ORDER BY condition_id, token_id, ts, id",
-            (*statuses, int(dry_run)),
-        ).fetchall()
-        exits = c.execute(
-            "SELECT ts, condition_id, token_id, side, size, price "
-            "FROM orders "
-            f"WHERE status IN ({exit_placeholders}) AND side LIKE 'SELL_%' "
-            "AND dry_run=? "
-            "ORDER BY condition_id, token_id, ts, id",
-            (*exit_statuses, int(dry_run)),
+        if not c.in_transaction:
+            c.execute("BEGIN")
+        condition_filter = " AND condition_id=?" if condition_id is not None else ""
+        params = (int(dry_run), *statuses, condition_id) if condition_id is not None else (int(dry_run), *statuses)
+        rows = c.execute(
+            f"SELECT * FROM orders WHERE dry_run=? AND status IN ({placeholders})"
+            f"{condition_filter} ORDER BY ts,id", params,
         ).fetchall()
         resolutions = {
-            row["condition_id"]: row
-            for row in c.execute(
-                "SELECT condition_id, winning_token, resolved_ts FROM resolutions"
-            ).fetchall()
+            row["condition_id"]: dict(row)
+            for row in c.execute("SELECT condition_id,winning_token,resolved_ts FROM resolutions")
         }
 
-    realized = 0.0
-    buy_lots: dict[int, dict] = {}
-    lots_by_market_token: dict[tuple[str, str], list[dict]] = {}
-    lot_pnl_today: dict[int, float] = {}
+    lots: list[dict] = []
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    events: list[dict] = []
+    for row in rows:
+        order = dict(row)
+        side = str(order.get("side") or "")
+        shares = max(float(order.get("size") or 0.0), 0.0)
+        if order["status"] in buy_statuses and side in ("UP", "DOWN"):
+            lot = {
+                **order,
+                "asset": str(order.get("asset") or infer_asset(order.get("market_slug"))).upper(),
+                "size": shares, "original_size": shares, "remaining": shares,
+                "price": float(order.get("price") or 0.0),
+            }
+            lots.append(lot)
+            groups.setdefault((lot["condition_id"], lot["token_id"], side), []).append(lot)
+        elif order["status"] in exit_statuses and side.startswith("SELL_"):
+            key = (order["condition_id"], order["token_id"], side.removeprefix("SELL_"))
+            did_fill = False
+            for lot in groups.get(key, []):
+                if shares <= 0:
+                    break
+                allocated = min(lot["remaining"], shares)
+                if allocated <= 0:
+                    continue
+                lot["remaining"] = max(lot["remaining"] - allocated, 0.0)
+                shares -= allocated
+                did_fill = True
+                events.append({
+                    "lot_id": lot["id"], "asset": lot["asset"],
+                    "realize_ts": float(order["ts"]),
+                    "pnl": allocated * (float(order.get("price") or 0.0) - lot["price"]),
+                })
+            if did_fill:
+                # A protective sell may exactly consume an earlier lot. The
+                # other lots already held still belong to that armed exit;
+                # later buys have not entered the chronological groups yet.
+                for lot in groups.get(key, []):
+                    if lot["remaining"] > POSITION_DUST_SHARES:
+                        lot["stop_loss_pending"] = True
 
-    for row in buys:
-        lot = {
-            "id": int(row["id"]),
-            "ts": float(row["ts"] or 0.0),
-            "condition_id": row["condition_id"],
-            "token_id": row["token_id"],
-            "side": row["side"],
-            "size": float(row["size"] or 0.0),
-            "remaining": float(row["size"] or 0.0),
-            "price": float(row["price"] or 0.0),
-            "asset": str(row["asset"] or "BTC"),
-        }
-        buy_lots[lot["id"]] = lot
-        lots_by_market_token.setdefault(
-            (lot["condition_id"], lot["token_id"]), []
-        ).append(lot)
-
-    for exit_row in exits:
-        sell_side = str(exit_row["side"] or "")
-        buy_side = sell_side.removeprefix("SELL_")
-        remaining_exit = float(exit_row["size"] or 0.0)
-        exit_price = float(exit_row["price"] or 0.0)
-        lots = lots_by_market_token.get(
-            (exit_row["condition_id"], exit_row["token_id"]), []
-        )
-        for lot in lots:
-            if remaining_exit <= 0:
-                break
-            if lot["side"] != buy_side or lot["remaining"] <= 0:
-                continue
-            allocated = min(lot["remaining"], remaining_exit)
-            lot["remaining"] -= allocated
-            remaining_exit -= allocated
-            if cutoff < float(exit_row["ts"] or 0.0) <= end_ts:
-                pnl = allocated * (exit_price - lot["price"])
-                realized += pnl
-                lot_pnl_today[lot["id"]] = lot_pnl_today.get(lot["id"], 0.0) + pnl
-
-    for lot in buy_lots.values():
-        if lot["remaining"] <= 0.02:
-            continue
+    for lot in lots:
         resolution = resolutions.get(lot["condition_id"])
-        if not resolution:
+        if lot["remaining"] <= POSITION_DUST_SHARES or not resolution:
             continue
-        _r_ts = float(resolution["resolved_ts"] or 0.0)
-        if _r_ts <= cutoff or _r_ts > end_ts:
-            continue
-        if lot["token_id"] == resolution["winning_token"]:
-            pnl = lot["remaining"] * (1.0 - lot["price"])
-        else:
-            pnl = -(lot["remaining"] * lot["price"])
-        realized += pnl
-        lot_pnl_today[lot["id"]] = lot_pnl_today.get(lot["id"], 0.0) + pnl
+        payout = 1.0 if lot["token_id"] == resolution["winning_token"] else 0.0
+        events.append({
+            "lot_id": lot["id"], "asset": lot["asset"],
+            "realize_ts": float(resolution.get("resolved_ts") or 0.0),
+            "pnl": lot["remaining"] * (payout - lot["price"]),
+        })
+    return lots, events, resolutions
 
-    wins = sum(1 for pnl in lot_pnl_today.values() if pnl >= 0)
-    losses = sum(1 for pnl in lot_pnl_today.values() if pnl < 0)
+
+def _remaining_positions(lots: list[dict], resolutions: dict, asset: Optional[str] = None) -> list[dict]:
+    wanted = asset.strip().upper() if asset else None
+    positions = []
+    for lot in lots:
+        if (lot["remaining"] <= POSITION_DUST_SHARES or lot["condition_id"] in resolutions
+                or (wanted and lot["asset"] != wanted)):
+            continue
+        remaining = lot["remaining"]
+        positions.append({
+            **lot, "size": remaining,
+            "exited_size": lot["original_size"] - remaining,
+            # A partial protective exit must keep draining its remainder after
+            # worker hydration; failed/unconfirmed attempts never consume shares.
+            "stop_loss_pending": bool(lot.get("stop_loss_pending")) or lot["original_size"] - remaining > 1e-9,
+            "notional_usd": remaining * lot["price"],
+            # Cost basis is explicit: no stale entry is presented as a live quote.
+            "valuation": "entry_cost",
+        })
+    return positions
+
+
+def remaining_positions(dry_run: bool, asset: Optional[str] = None) -> list[dict]:
+    """Unresolved FIFO lots after valid exits, excluding <= 0.02-share dust."""
+    lots, _, resolutions = _fifo_ledger(dry_run)
+    return _remaining_positions(lots, resolutions, asset)
+
+
+def accounting_snapshot(dry_run: bool, now: Optional[float] = None) -> dict:
+    """One ledger read backs pending detail, daily totals and per-asset totals."""
+    cutoff = local_day_start_ts(now)
+    lots, events, resolutions = _fifo_ledger(dry_run)
+    positions = _remaining_positions(lots, resolutions)
+    lot_today: dict[int, float] = {}
+    lot_assets = {lot["id"]: lot["asset"] for lot in lots}
+    for event in events:
+        if event["realize_ts"] >= cutoff:
+            lot_id = event["lot_id"]
+            lot_today[lot_id] = lot_today.get(lot_id, 0.0) + event["pnl"]
+
     by_asset: dict[str, dict] = {}
-    for lot_id, pnl in lot_pnl_today.items():
-        asset = buy_lots[lot_id]["asset"]
-        bucket = by_asset.setdefault(
-            asset, {"realized_usd": 0.0, "wins": 0, "losses": 0})
-        bucket["realized_usd"] += pnl
-        if pnl >= 0:
-            bucket["wins"] += 1
-        else:
-            bucket["losses"] += 1
-    for bucket in by_asset.values():
-        bucket["realized_usd"] = round(bucket["realized_usd"], 4)
-    pending = sum(
-        1
-        for lot in buy_lots.values()
-        if lot["remaining"] > 0.02
-        and lot["condition_id"] not in resolutions
-        and lot["ts"] > cutoff
-    )
-
+    for lot_id, pnl in lot_today.items():
+        item = by_asset.setdefault(lot_assets[lot_id], {
+            "realized_usd": 0.0, "wins": 0, "losses": 0, "pending": 0, "open_value_usd": 0.0,
+        })
+        item["realized_usd"] += pnl
+        item["wins" if pnl >= 0 else "losses"] += 1
+    for position in positions:
+        item = by_asset.setdefault(position["asset"], {
+            "realized_usd": 0.0, "wins": 0, "losses": 0, "pending": 0, "open_value_usd": 0.0,
+        })
+        item["pending"] += 1
+        item["open_value_usd"] += position["notional_usd"]
     return {
-        "realized_usd": realized,
-        "wins": wins,
-        "losses": losses,
-        "pending": pending,
-        "period_start_ts": cutoff,
-        "by_asset": by_asset,
+        "pnl": {
+            "realized_usd": sum(lot_today.values()),
+            "wins": sum(1 for pnl in lot_today.values() if pnl >= 0),
+            "losses": sum(1 for pnl in lot_today.values() if pnl < 0),
+            # Pending is a current balance, so carry-over lots remain visible.
+            "pending": len(positions),
+            "period_start_ts": cutoff,
+            "trading_timezone": "Asia/Shanghai",
+        },
+        "positions": positions, "by_asset": by_asset,
+        "open_value_usd": sum(p["notional_usd"] for p in positions),
+        "valuation": "entry_cost",
     }
 
 
+def open_positions_count(dry_run: bool, asset: Optional[str] = None) -> int:
+    """Count unresolved conditions, optionally isolated to one asset lane."""
+    return len({p["condition_id"] for p in remaining_positions(dry_run, asset=asset)})
+
+
+def consecutive_losses(dry_run: bool, limit: int = 10) -> int:
+    """Resolved losing lots, using the same remaining shares as the ledger."""
+    lots, _, resolutions = _fifo_ledger(dry_run)
+    resolved = [lot for lot in lots if lot["remaining"] > POSITION_DUST_SHARES
+                and lot["condition_id"] in resolutions]
+    resolved.sort(key=lambda lot: (resolutions[lot["condition_id"]]["resolved_ts"], lot["id"]), reverse=True)
+    streak = 0
+    for lot in resolved[:limit]:
+        if lot["token_id"] == resolutions[lot["condition_id"]]["winning_token"]:
+            break
+        streak += 1
+    return streak
+
+
+def realized_pnl_summary_today(dry_run: bool) -> dict:
+    """Realized exits/settlements in the Beijing day plus open lots."""
+    return accounting_snapshot(dry_run)["pnl"]
+
+
 def realized_pnl_today(dry_run: bool) -> float:
-    """Sum gain/loss across resolved markets since local midnight."""
     return float(realized_pnl_summary_today(dry_run)["realized_usd"])
+
+
+def realized_pnl_by_day(dry_run: bool, days: int = 50, asset: Optional[str] = None) -> list[dict]:
+    """Daily FIFO PnL filtered by asset; count each entry lot once per day."""
+    _, events, _ = _fifo_ledger(dry_run)
+    wanted = asset.strip().upper() if asset else None
+    daily: dict[str, dict[int, float]] = {}
+    for event in events:
+        if wanted and event["asset"] != wanted:
+            continue
+        day = datetime.fromtimestamp(event["realize_ts"], TRADING_TIMEZONE).strftime("%Y-%m-%d")
+        lots = daily.setdefault(day, {})
+        lots[event["lot_id"]] = lots.get(event["lot_id"], 0.0) + event["pnl"]
+    result = []
+    for day in sorted(daily, reverse=True)[:max(days, 0)]:
+        pnls = list(daily[day].values())
+        result.append({
+            "day": day, "pnl_usd": sum(pnls),
+            "wins": sum(1 for pnl in pnls if pnl >= 0),
+            "losses": sum(1 for pnl in pnls if pnl < 0),
+        })
+    return result
+
+
+def realized_pnl_by_asset_today(dry_run: bool) -> dict[str, dict]:
+    """Asset totals share FIFO allocation, daily boundary and lot win counts."""
+    return accounting_snapshot(dry_run)["by_asset"]

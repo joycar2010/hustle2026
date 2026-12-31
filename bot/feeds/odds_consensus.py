@@ -30,6 +30,7 @@ ODDS_BASE = "https://api.the-odds-api.com/v4"
 ROOT = Path(__file__).resolve().parent.parent.parent
 AUDIT_PATH = ROOT / "agents" / "out" / "odds_matches.jsonl"
 STATE_PATH = ROOT / "agents" / "out" / "odds_budget.json"
+CACHE_PATH = ROOT / "agents" / "out" / "odds_cache.json"
 
 DEFAULT_SPORTS = "americanfootball_nfl,baseball_mlb,basketball_nba,icehockey_nhl"
 CACHE_TTL_SEC = 7200.0       # one snapshot per sport per 2h
@@ -60,7 +61,15 @@ class OddsConsensusSource:
             s.strip() for s in os.environ.get("ODDS_API_SPORTS", DEFAULT_SPORTS).split(",") if s.strip()
         ]
         self._cache: dict[str, tuple[float, list[dict]]] = {}
+        self._budget_ts = 0.0
+        self.last_error = ""
+        self.matches = 0
         self._remaining: Optional[float] = self._load_remaining()
+        try:
+            for sport, value in json.loads(CACHE_PATH.read_text()).items():
+                self._cache[sport] = (float(value[0]), list(value[1]))
+        except (OSError, ValueError, TypeError):
+            pass
         try:
             from bot.feeds.espn_scores import event_state
             self._espn_state = event_state
@@ -70,7 +79,9 @@ class OddsConsensusSource:
     # -- budget bookkeeping (driven by response headers, not guesses) -------
     def _load_remaining(self) -> Optional[float]:
         try:
-            return float(json.loads(STATE_PATH.read_text())["remaining"])
+            state = json.loads(STATE_PATH.read_text())
+            self._budget_ts = float(state.get("ts") or 0)
+            return float(state["remaining"])
         except Exception:
             return None
 
@@ -78,17 +89,23 @@ class OddsConsensusSource:
         try:
             STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
             STATE_PATH.write_text(json.dumps(
-                {"remaining": self._remaining, "ts": time.time()}))
+                {"remaining": self._remaining, "ts": self._budget_ts}))
         except Exception:
             pass
 
     def _events(self, sport: str) -> list[dict]:
         hit = self._cache.get(sport)
-        if hit and time.monotonic() - hit[0] < CACHE_TTL_SEC:
+        now = time.time()
+        if hit and now - hit[0] < CACHE_TTL_SEC:
             return hit[1]
         if self._remaining is not None and self._remaining <= RESERVE_CREDITS:
-            log.warning("odds api budget reserve reached (%.0f left); serving stale", self._remaining)
-            return hit[1] if hit else []
+            # A persisted September budget must not permanently block October.
+            # At most one request per day can recheck a depleted subscription.
+            if now - self._budget_ts < 86400:
+                self.last_error = "budget reserve reached; waiting for daily quota probe"
+                return []  # stale odds cannot authorize a new paper position
+        self._budget_ts = now
+        self._save_remaining()
         try:
             r = requests.get(
                 f"{ODDS_BASE}/sports/{sport}/odds",
@@ -113,13 +130,29 @@ class OddsConsensusSource:
                     "sport": sport,
                     "consensus": cons,
                 })
-            self._cache[sport] = (time.monotonic(), events)
+            self._cache[sport] = (now, events)
+            CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            temp = CACHE_PATH.with_suffix(".tmp")
+            temp.write_text(json.dumps(self._cache))
+            temp.replace(CACHE_PATH)
+            self.last_error = ""
             log.info("odds snapshot %s: %d events (remaining=%s)",
                      sport, len(events), self._remaining)
             return events
         except Exception as exc:
-            log.debug("odds fetch %s failed: %s", sport, exc)
-            return hit[1] if hit else []
+            self.last_error = f"odds fetch failed: {type(exc).__name__}"
+            log.warning("odds fetch %s failed (%s)", sport, type(exc).__name__)
+            # Throttle failures as well; retries in every market would burn quota.
+            self._cache[sport] = (now, [])
+            return []
+
+    def health(self) -> dict:
+        now = time.time()
+        return {"source": self.name, "remaining": self._remaining,
+                "matches": self.matches, "error": self.last_error or None,
+                "quota_checked_ts": self._budget_ts,
+                "events_cached": sum(len(rows) for ts, rows in self._cache.values()
+                                     if now - ts < CACHE_TTL_SEC), "ts": now}
 
     @staticmethod
     def _consensus(ev: dict) -> Optional[dict[str, float]]:
@@ -135,7 +168,9 @@ class OddsConsensusSource:
                     price = float(oc.get("price") or 0)
                     if price > 1.0:
                         probs[oc.get("name")] = 1.0 / price
-                if home in probs and away in probs:
+                # A three-way draw market cannot be renormalized into a
+                # two-outcome contract without changing its settlement.
+                if len(probs) == 2 and home in probs and away in probs:
                     total = probs[home] + probs[away]
                     if total > 0:
                         acc[home].append(probs[home] / total)
@@ -152,6 +187,8 @@ class OddsConsensusSource:
         outcomes = list(getattr(market, "outcomes", ()) or ())
         if not start_ts or len(outcomes) != 2:
             return None
+        if start_ts <= time.time():
+            return None
         for sport in self.sports:
             for ev in self._events(sport):
                 if ev["commence_ts"] is None or abs(ev["commence_ts"] - start_ts) > MATCH_START_TOLERANCE:
@@ -165,6 +202,7 @@ class OddsConsensusSource:
                     if state in ("in", "post"):
                         return None  # never enter in-play/finished on stale odds
                 self._audit(market, ev, pair)
+                self.matches += 1
                 return {outcomes[0]: pair[0], outcomes[1]: pair[1]}
         return None
 

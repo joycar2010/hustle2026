@@ -5,7 +5,24 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ModuleNotFoundError:  # isolated Paper images may omit optional pip deps
+    def load_dotenv(path: Path | str) -> bool:
+        """Load the small KEY=VALUE subset needed by the Paper lane."""
+        try:
+            for raw_line in Path(path).read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if not key or key in os.environ:
+                    continue
+                os.environ[key] = value.strip().strip('"').strip("'")
+            return True
+        except OSError:
+            return False
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -35,6 +52,17 @@ class Config:
     max_entry_price: float = 0.99
     up_min_entry_price: float = 0.98
     up_max_entry_price: float = 0.99
+    # Per-asset entry bounds.  The shared fields above remain backward
+    # compatible; the runtime worker maps these fields before evaluating an
+    # asset so BTC and ETH can be tuned independently.
+    btc_min_entry_price: float = 0.98
+    btc_max_entry_price: float = 0.99
+    btc_up_min_entry_price: float = 0.98
+    btc_up_max_entry_price: float = 0.99
+    eth_min_entry_price: float = 0.98
+    eth_max_entry_price: float = 0.99
+    eth_up_min_entry_price: float = 0.98
+    eth_up_max_entry_price: float = 0.99
     # Defaults mirror the production conservative BTC profile.  The deployed
     # .env remains authoritative, but keeping the fallback safe prevents a
     # missing override from silently reverting to the old paper profile.
@@ -215,6 +243,12 @@ class Config:
     reversal_held_bid_threshold: float = 0.0
     reversal_held_bid_drawdown: float = 0.20
     reversal_exit_require_btc_reversal: bool = False
+    btc_reversal_held_bid_drawdown: float = 0.20
+    btc_reversal_confirm_checks: int = 0
+    btc_reversal_exit_require_signal_reversal: bool = False
+    eth_reversal_held_bid_drawdown: float = 0.20
+    eth_reversal_confirm_checks: int = 0
+    eth_reversal_exit_require_signal_reversal: bool = False
     reversal_late_exit_enabled: bool = False
     reversal_late_window_sec: float = 10.0
     reversal_late_held_bid_threshold: float = 0.60
@@ -240,7 +274,7 @@ class Config:
     weather_max_days_ahead: int = 3
     # Sports scanner is an isolated paper service.  There is intentionally no
     # sports live-trading flag: the sports module rejects live mode outright.
-    sports_enabled: bool = False
+    sports_enabled: bool = True
     sports_market_scan_pages: int = 5
     sports_max_days_ahead: int = 30
     sports_min_edge: float = 0.05
@@ -323,6 +357,14 @@ def load() -> Config:
         max_entry_price=_float("MAX_ENTRY_PRICE", 0.99),
         up_min_entry_price=_float("UP_MIN_ENTRY_PRICE", 0.98),
         up_max_entry_price=_float("UP_MAX_ENTRY_PRICE", 0.99),
+        btc_min_entry_price=_float("BTC_MIN_ENTRY_PRICE", _float("MIN_ENTRY_PRICE", 0.98)),
+        btc_max_entry_price=_float("BTC_MAX_ENTRY_PRICE", _float("MAX_ENTRY_PRICE", 0.99)),
+        btc_up_min_entry_price=_float("BTC_UP_MIN_ENTRY_PRICE", _float("BTC_MIN_ENTRY_PRICE", _float("MIN_ENTRY_PRICE", 0.98))),
+        btc_up_max_entry_price=_float("BTC_UP_MAX_ENTRY_PRICE", _float("BTC_MAX_ENTRY_PRICE", _float("MAX_ENTRY_PRICE", 0.99))),
+        eth_min_entry_price=_float("ETH_MIN_ENTRY_PRICE", _float("MIN_ENTRY_PRICE", 0.98)),
+        eth_max_entry_price=_float("ETH_MAX_ENTRY_PRICE", _float("MAX_ENTRY_PRICE", 0.99)),
+        eth_up_min_entry_price=_float("ETH_UP_MIN_ENTRY_PRICE", _float("ETH_MIN_ENTRY_PRICE", _float("MIN_ENTRY_PRICE", 0.98))),
+        eth_up_max_entry_price=_float("ETH_UP_MAX_ENTRY_PRICE", _float("ETH_MAX_ENTRY_PRICE", _float("MAX_ENTRY_PRICE", 0.99))),
         min_net_edge=_float("MIN_NET_EDGE", 0.01),
         high_price_edge_threshold=_float("HIGH_PRICE_EDGE_THRESHOLD", 0.0),
         high_price_min_net_edge=_float("HIGH_PRICE_MIN_NET_EDGE", -1.0),
@@ -503,6 +545,12 @@ def load() -> Config:
         reversal_held_bid_threshold=_float("REVERSAL_HELD_BID_THRESHOLD", 0.0),
         reversal_held_bid_drawdown=_float("REVERSAL_HELD_BID_DRAWDOWN", 0.20),
         reversal_exit_require_btc_reversal=_bool("REVERSAL_EXIT_REQUIRE_BTC_REVERSAL", False),
+        btc_reversal_held_bid_drawdown=_float("BTC_REVERSAL_HELD_BID_DRAWDOWN", _float("REVERSAL_HELD_BID_DRAWDOWN", 0.20)),
+        btc_reversal_confirm_checks=_int("BTC_REVERSAL_CONFIRM_CHECKS", _int("REVERSAL_CONFIRM_CHECKS", 0)),
+        btc_reversal_exit_require_signal_reversal=_bool("BTC_REVERSAL_EXIT_REQUIRE_SIGNAL_REVERSAL", _bool("REVERSAL_EXIT_REQUIRE_BTC_REVERSAL", False)),
+        eth_reversal_held_bid_drawdown=_float("ETH_REVERSAL_HELD_BID_DRAWDOWN", _float("REVERSAL_HELD_BID_DRAWDOWN", 0.20)),
+        eth_reversal_confirm_checks=_int("ETH_REVERSAL_CONFIRM_CHECKS", _int("REVERSAL_CONFIRM_CHECKS", 0)),
+        eth_reversal_exit_require_signal_reversal=_bool("ETH_REVERSAL_EXIT_REQUIRE_SIGNAL_REVERSAL", _bool("REVERSAL_EXIT_REQUIRE_BTC_REVERSAL", False)),
         reversal_late_exit_enabled=_bool("REVERSAL_LATE_EXIT_ENABLED", False),
         reversal_late_window_sec=_float("REVERSAL_LATE_WINDOW_SEC", 10.0),
         reversal_late_held_bid_threshold=_float("REVERSAL_LATE_HELD_BID_THRESHOLD", 0.60),

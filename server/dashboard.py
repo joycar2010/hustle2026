@@ -18,11 +18,12 @@ import sqlite3
 import subprocess
 import threading
 import time
+from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timezone
 from pathlib import Path
-from typing import Any, Optional
-from urllib.parse import urlparse
+from typing import Any, Literal, Optional
 
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -35,11 +36,17 @@ from bot.btc_signal import BtcSignal, fetch_btc_signal, fetch_eth_signal
 from bot.config import load as load_cfg
 from bot.markets import LiveMarket, fetch_live_market
 from bot.resolver import resolve_pending
-from bot.store import realized_pnl_summary_today
+from bot.store import (
+    realized_pnl_summary_today, realized_pnl_by_day, realized_pnl_by_asset_today,
+    accounting_snapshot, consecutive_losses, local_day_start_ts, remaining_positions,
+    TRADING_TIMEZONE,
+)
+from bot.store import _fifo_ledger
 from bot.sports_main import SportsPaperService
 from bot.weather_data import CITY_CONFIG, configured_city_keys, fetch_ensemble_forecast
 from bot.weather_markets import fetch_weather_markets
 from bot.weather_strategy import build_signal
+from bot.paper_feeds import read_snapshot as read_paper_feed_snapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.getenv("TRADES_DB_PATH", str(ROOT / "trades.db"))).expanduser()
@@ -66,8 +73,23 @@ LIVE_SERVICE_IDS = ("BTC", "ETH", "WEATHER", "SPORTS")
 
 
 def _control_env_values() -> dict[str, str]:
-    values = dotenv_values(ROOT / ".env")
-    return {str(k): str(v or "") for k, v in values.items()}
+    # .env contains long provider prompts and is expensive to parse. State is
+    # pushed every second, so cache the normalized values until the file is
+    # actually changed (or a short safety TTL expires).
+    path = ROOT / ".env"
+    try:
+        stat = path.stat()
+        marker = (int(stat.st_mtime_ns), int(stat.st_size))
+    except OSError:
+        marker = (0, 0)
+    now = time.monotonic()
+    cached = globals().get("_DOTENV_CACHE")
+    if isinstance(cached, dict) and cached.get("marker") == marker and now - float(cached.get("ts", 0.0)) < 30.0:
+        return cached["values"]
+    values = dotenv_values(path)
+    normalized = {str(k): str(v or "") for k, v in values.items()}
+    globals()["_DOTENV_CACHE"] = {"marker": marker, "ts": now, "values": normalized}
+    return normalized
 
 
 def _service_status_snapshot() -> dict[str, Any]:
@@ -82,15 +104,27 @@ def _service_status_snapshot() -> dict[str, Any]:
     btc_enabled = env.get("BTC_LIVE_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     eth_enabled = env.get("ETH_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     weather_enabled = env.get("WEATHER_LIVE_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    try:
+        multi = _multi_product_snapshot() or {}
+        multi_live = bool(multi.get("router", {}).get("live_enabled"))
+        live_products = {str(x.get("product_id")): x for x in (multi.get("products") or [])}
+        _multi_eth_running = bool((live_products.get("eth5m", {}).get("live") or {}).get("running"))
+        if multi_live:
+            btc_enabled = bool((live_products.get("btc5m_a_v2", {}).get("live") or {}).get("running"))
+            eth_enabled = _multi_eth_running
+            process_mode = "live"
+    except Exception:
+        multi_live = False
+        _multi_eth_running = False
     # Sports intentionally has no live implementation.  Do not add a config
     # escape hatch here; the paper service rejects live mode at its boundary.
     policy = {
         "BTC": {"live_enabled": btc_enabled, "can_enable_live": True, "mode": process_mode if assets["BTC"] and process_mode in ("live", "paper") else "paper", "running": assets["BTC"]},
         # polyauto explicitly opts into BTC and ETH live independently.  The
         # weather and sports services remain paper-only below.
-        "ETH": {"live_enabled": eth_enabled, "can_enable_live": True, "mode": process_mode if assets["ETH"] and process_mode in ("live", "paper") else "paper", "running": assets["ETH"]},
-        "WEATHER": {"live_enabled": False, "can_enable_live": False, "mode": "paper", "running": bool(getattr(cfg, "weather_enabled", False))},
-        "SPORTS": {"live_enabled": False, "can_enable_live": False, "mode": "paper", "running": bool(getattr(cfg, "sports_enabled", False))},
+        "ETH": {"live_enabled": eth_enabled, "can_enable_live": True, "mode": process_mode if (assets["ETH"] or _multi_eth_running) and process_mode in ("live", "paper") else "paper", "running": assets["ETH"] or _multi_eth_running},
+        "WEATHER": {"live_enabled": False, "can_enable_live": False, "mode": "paper", "running": bool(read_paper_feed_snapshot("WEATHER").get("running"))},
+        "SPORTS": {"live_enabled": False, "can_enable_live": False, "mode": "paper", "running": bool(read_paper_feed_snapshot("SPORTS").get("running"))},
     }
     if auto:
         # Weather and sports remain paper-only in the isolated instance.
@@ -101,14 +135,21 @@ def _service_status_snapshot() -> dict[str, Any]:
 
 
 def _live_process_status_base() -> dict[str, bool]:
+    def unit_active(unit: str) -> bool:
+        try:
+            return subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=2).returncode == 0
+        except Exception:
+            return False
     return {
-        "BTC": _pid_alive(ROOT / "bot_btc.pid") or _pid_alive(ROOT / "bot.pid"),
-        "ETH": _pid_alive(ROOT / "bot_eth.pid"),
+        "BTC": (_pid_alive(ROOT / "bot_btc.pid") or _pid_alive(ROOT / "bot.pid")
+                or unit_active("polyhustle-live@btc5m_a_v2.service")
+                or unit_active("polyhustle-live@btc15m_le.service")),
+        "ETH": (_pid_alive(ROOT / "bot_eth.pid") or unit_active("polyhustle-live@eth5m.service")),
     }
 
 
 def _operator_token() -> str:
-    values = dotenv_values(ROOT / ".env")
+    values = _control_env_values()
     return str(values.get("DASHBOARD_CONTROL_TOKEN") or "").strip()
 
 
@@ -135,217 +176,363 @@ def _deposit_wallet_address() -> str:
         or str(getattr(cfg, "funder_address", "") or "").strip()
     )
 
-# LLM settings are intentionally kept separate from the trading strategy.  The
-# dashboard exposes provider/model metadata and accepts a new secret, but GET
-# never returns the secret itself.  This mirrors the Mix systemLLM relay
-# settings while keeping this small service provider-agnostic.
-LLM_ENV_KEYS = (
-    "LLM_ENABLED", "LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL",
-    "LLM_API_KEY", "LLM_TIMEOUT_SEC", "LLM_MAX_TOKENS", "LLM_TEMPERATURE",
-    "LLM_SYSTEM_PROMPT", "LLM_ADVISOR_ENABLED",
-    "LLM_PRIMARY_ENABLED", "LLM_PRIMARY_PROVIDER", "LLM_PRIMARY_BASE_URL", "LLM_PRIMARY_MODEL",
-    "LLM_PRIMARY_API_KEY", "LLM_PRIMARY_TIMEOUT_SEC", "LLM_PRIMARY_MAX_TOKENS", "LLM_PRIMARY_TEMPERATURE", "LLM_PRIMARY_SYSTEM_PROMPT",
-    "LLM_SECONDARY_ENABLED", "LLM_SECONDARY_PROVIDER", "LLM_SECONDARY_BASE_URL", "LLM_SECONDARY_MODEL",
-    "LLM_SECONDARY_API_KEY", "LLM_SECONDARY_TIMEOUT_SEC", "LLM_SECONDARY_MAX_TOKENS", "LLM_SECONDARY_TEMPERATURE", "LLM_SECONDARY_SYSTEM_PROMPT",
-)
-LLM_SECRET_MASK = "••••••••"
-
-# Last connection/probe results are memory-only and never include provider
-# responses or API keys. They are exposed as health metadata for the UI.
-_llm_runtime: dict[str, Any] = {
-    "last_test_ts": None,
-    "last_test_ok": None,
-    "last_test_error": None,
-    "last_probe_ts": None,
-    "last_probe_count": 0,
-}
-
-# Lightweight process-local token telemetry.  Providers return usage metadata
-# on chat completions; keeping a bounded aggregate here lets the dashboard
-# display live consumption without persisting prompts or model responses.
-_llm_usage_lock = threading.Lock()
-_llm_usage: dict[str, dict[str, Any]] = {}
-
 def _wallet_status() -> dict[str, Any]:
     deposit = _deposit_wallet_address()
+    username = str(os.environ.get("POLYMARKET_USERNAME") or "").strip()
     return {
         "bound": bool(deposit),
-        "status": "已绑定" if deposit else "未绑定",
+        "status": (("已绑定：" + username) if deposit and username else ("已绑定" if deposit else "未绑定")),
         "address": deposit or None,
+        "username": username or None,
         "balance_available": _state.get("balance_pusd") is not None,
         "value_available": _state.get("value_usd") is not None,
     }
 
 
-def _record_llm_usage(model: str, usage: Any = None, *, ok: bool = True, error: str | None = None) -> None:
-    name = (model or "unknown").strip() or "unknown"
-    raw = usage if isinstance(usage, dict) else {}
-    def number(*keys: str) -> int:
-        for key in keys:
-            value = raw.get(key)
+
+
+# Read-only wallet funding history. This deliberately uses ERC-20 Transfer
+# events and returns only deposits/withdrawals. Trade and redeem activity is
+# excluded by the endpoint contract and is never mixed into this response.
+_FUNDING_CACHE: dict[str, Any] = {"ts": 0.0, "value": None}
+_FUNDING_REFRESH_LOCK = threading.Lock()
+_FUNDING_CONTRACTS = {
+    "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb": "pUSD",
+    "0x2791bca1f2de4661ed88a30c99a7a9449aa84174": "USDC.e",
+    "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359": "USDC",
+}
+
+
+
+def _funding_rpc_call(url: str, method: str, params: list[Any]) -> Any:
+    response = requests.post(url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=10)
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, dict) and payload.get("error"):
+        raise RuntimeError(str(payload["error"]))
+    return payload.get("result") if isinstance(payload, dict) else None
+
+
+def _funding_rpc_snapshot_sync(wallet: str, *, lookback_blocks: int = 10_000) -> dict[str, Any]:
+    """Safe fallback when the indexed history is unavailable.
+
+    Raw ERC-20 logs do not identify whether a transfer came from a trade,
+    redemption, or a funding call.  Returning them as deposits/withdrawals
+    would recreate the original accounting bug, so this fallback deliberately
+    returns an empty, marked-stale snapshot until an indexer provides the
+    allow-listed method names.
+    """
+    return {
+        "available": False, "wallet": wallet.lower(), "records": [],
+        "deposits": [], "withdrawals": [], "updated_at": time.time(),
+        "stale": True,
+        "error": "链上历史索引暂不可用，已安全跳过未分类 ERC-20 转账",
+        "source": "polymarket_history",
+    }
+
+
+def _blockscout_funding_snapshot(wallet: str) -> dict[str, Any]:
+    """Read ERC-20 transfers from Polygon Blockscout's public indexer."""
+    base = f"https://polygon.blockscout.com/api/v2/addresses/{wallet}/token-transfers"
+    params: dict[str, Any] = {"type": "ERC-20"}
+    activity_hashes: set[str] = set()
+    try:
+        response = requests.get("https://data-api.polymarket.com/v2/activity", params={"user": wallet, "limit": 500}, timeout=8)
+        if response.ok:
+            payload = response.json()
+            activity_hashes = {str(row.get("transaction_hash") or "").lower() for row in (payload.get("data", []) if isinstance(payload, dict) else []) if isinstance(row, dict) and row.get("transaction_hash")}
+    except Exception:
+        pass
+    # Polymarket's portfolio history classifies only these two contract calls
+    # as wallet funding.  A generic ERC-20 transfer is insufficient because
+    # matchOrders, handleOps, proxy and redeem calls also emit transfers.
+    # Keep an allow-list so trade/settlement activity can never be shown as
+    # a deposit or withdrawal.
+    allowed_funding_methods = {"transferAndMulticall", "processWithdrawal"}
+    rows: list[dict[str, Any]] = []
+    error = None
+    # Keep the initial modal responsive while retaining several pages of history.
+    for _ in range(10):
+        try:
+            response = requests.get(base, params=params, timeout=8)
+            response.raise_for_status()
+            payload = response.json()
+        except Exception as exc:
+            error = str(exc)[:180]
+            break
+        items = payload.get("items", []) if isinstance(payload, dict) else []
+        if not isinstance(items, list) or not items:
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            token = item.get("token") if isinstance(item.get("token"), dict) else {}
+            contract = str(token.get("address_hash") or "").lower()
+            if contract not in _FUNDING_CONTRACTS:
+                continue
+            tx_hash = str(item.get("transaction_hash") or "").lower()
+            method = str(item.get("method") or "")
+            if not tx_hash or method not in allowed_funding_methods:
+                continue
+            # The activity API contains trade and redemption hashes.  Keep
+            # this guard even when an indexer labels a transaction method
+            # incorrectly or returns a stale method field.
+            if tx_hash in activity_hashes:
+                continue
+            from_obj = item.get("from") if isinstance(item.get("from"), dict) else {}
+            to_obj = item.get("to") if isinstance(item.get("to"), dict) else {}
+            from_address = str(from_obj.get("hash") or "")
+            to_address = str(to_obj.get("hash") or "")
+            if from_address.lower() == wallet.lower():
+                direction = "withdrawal"
+            elif to_address.lower() == wallet.lower():
+                direction = "deposit"
+            else:
+                continue
+            total = item.get("total") if isinstance(item.get("total"), dict) else {}
             try:
-                return max(0, int(value))
+                amount = int(str(total.get("value") or "0")) / (10 ** int(total.get("decimals") or token.get("decimals") or 6))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if amount <= 0:
+                continue
+            timestamp = None
+            raw_ts = item.get("timestamp")
+            if raw_ts:
+                try:
+                    timestamp = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).timestamp()
+                except (TypeError, ValueError):
+                    pass
+            rows.append({"direction": direction, "amount_usd": round(amount, 6), "asset": token.get("symbol") or _FUNDING_CONTRACTS[contract], "tx_hash": tx_hash, "block_number": int(item.get("block_number") or 0), "timestamp": timestamp, "from": from_address, "to": to_address, "status": "confirmed", "confirmed": True, "method": method,
+                "explorer_url": f"https://polygonscan.com/tx/{tx_hash}"})
+        next_params = payload.get("next_page_params") if isinstance(payload, dict) else None
+        if not isinstance(next_params, dict) or not next_params:
+            break
+        params = {"type": "ERC-20", **{str(k): v for k, v in next_params.items()}}
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for row in sorted(rows, key=lambda item: (float(item.get("timestamp") or 0), int(item.get("block_number") or 0)), reverse=True):
+        key = f"{row.get('tx_hash')}:{row.get('direction')}:{row.get('amount_usd')}"
+        if key not in seen:
+            seen.add(key); unique.append(row)
+    return {"available": bool(unique), "wallet": wallet, "records": unique[:500], "deposits": [r for r in unique if r.get("direction") == "deposit"][:250], "withdrawals": [r for r in unique if r.get("direction") == "withdrawal"][:250], "updated_at": time.time(), "stale": bool(error), "error": error, "source": "polygon_blockscout_erc20_transfer"}
+
+
+def _polymarket_activity_funding_snapshot(wallet: str) -> dict[str, Any]:
+    """Read only officially classified Predictions funding rows.
+
+    Data API v2 uses a cursor and returns a mixed activity stream.  We filter
+    the response locally, admitting only DEPOSIT/WITHDRAWAL.  Generic ERC-20,
+    TRADE and REDEEM rows are never treated as funding.
+    """
+    base = "https://data-api.polymarket.com/v2/activity"
+    rows: list[dict[str, Any]] = []
+    provider_errors: list[str] = []
+    cursor: str | None = None
+    for _ in range(20):
+        params: dict[str, Any] = {
+            "user": wallet,
+            "limit": 100,
+            "sort_by": "TIMESTAMP",
+            "sort_direction": "DESC",
+            "exclude_deposits_withdrawals": "false",
+        }
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            response = requests.get(base, params=params, timeout=12)
+            response.raise_for_status()
+            payload = response.json()
+        except Exception as exc:
+            provider_errors.append(f"Predictions activity: {str(exc)[:160]}")
+            break
+        if not isinstance(payload, dict):
+            provider_errors.append("Predictions activity: invalid response")
+            break
+        items = payload.get("data")
+        if not isinstance(items, list):
+            provider_errors.append("Predictions activity: data missing")
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            activity_type = str(item.get("type") or "").upper()
+            if activity_type not in {"DEPOSIT", "WITHDRAWAL"}:
+                continue
+            tx_hash = str(item.get("transaction_hash") or "").strip().lower()
+            try:
+                amount = float(item.get("usdc_size") if item.get("usdc_size") is not None else item.get("size") or 0)
             except (TypeError, ValueError):
                 continue
-        return 0
-    prompt = number("prompt_tokens", "input_tokens")
-    completion = number("completion_tokens", "output_tokens")
-    total = number("total_tokens") or prompt + completion
-    now = time.time()
-    with _llm_usage_lock:
-        item = _llm_usage.setdefault(name, {
-            "model": name, "requests": 0, "errors": 0,
-            "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
-            "last_tokens": 0, "last_ts": None, "last_error": None,
-        })
-        item["requests"] += 1
-        item["prompt_tokens"] += prompt
-        item["completion_tokens"] += completion
-        item["total_tokens"] += total
-        item["last_tokens"] = total
-        item["last_ts"] = now
-        item["last_error"] = None if ok else (error or "request failed")
-        if not ok:
-            item["errors"] += 1
-
-
-def _llm_usage_snapshot() -> dict[str, Any]:
-    with _llm_usage_lock:
-        return {"models": [dict(value) for value in _llm_usage.values()], "ts": time.time()}
-
-
-class LlmSettingsPayload(BaseModel):
-    enabled: bool = False
-    advisor_enabled: bool = False
-    provider: str = Field(default="openai-compatible", max_length=64)
-    base_url: str = Field(default="", max_length=512)
-    model: str = Field(default="", max_length=256)
-    # None/empty means retain the existing key.  The mask is also treated as
-    # retain, so a browser can round-trip GET -> PUT without replacing it.
-    api_key: Optional[str] = Field(default=None, max_length=2048)
-    # The provider probe/test endpoints use the same bounded timeout. Keeping
-    # one limit avoids a UI value that saves successfully but is rejected when
-    # the user clicks either action.
-    timeout_sec: float = Field(default=15.0, ge=1.0, le=60.0)
-    max_tokens: int = Field(default=512, ge=1, le=32768)
-    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    system_prompt: str = Field(default="", max_length=12000)
-    primary: Optional[dict[str, Any]] = None
-    secondary: Optional[dict[str, Any]] = None
-
-
-class LlmProbePayload(BaseModel):
-    """Transient credentials used only for GET /models probing."""
-
-    base_url: str = Field(..., max_length=512)
-    api_key: Optional[str] = Field(default=None, max_length=2048)
-    timeout_sec: float = Field(default=15.0, ge=1.0, le=60.0)
-    slot: str = Field(default="primary", pattern="^(primary|secondary)$")
-
-
-class LlmTestPayload(BaseModel):
-    """Transient connection test; it never changes trading behaviour."""
-
-    base_url: Optional[str] = Field(default=None, max_length=512)
-    model: Optional[str] = Field(default=None, max_length=256)
-    api_key: Optional[str] = Field(default=None, max_length=2048)
-    prompt: str = Field(
-        default="请仅回复：连接成功。不要执行任何交易或调用外部工具。",
-        max_length=2000,
-    )
-    timeout_sec: float = Field(default=20.0, ge=1.0, le=60.0)
-    slot: str = Field(default="primary", pattern="^(primary|secondary)$")
-
-
-def _read_llm_env() -> dict[str, str]:
-    values = dotenv_values(ROOT / ".env")
-    # dotenv_values returns Optional values; normalize for JSON responses.
-    return {k: str(values.get(k) or "") for k in LLM_ENV_KEYS}
-
-
-def _llm_settings_response() -> dict[str, Any]:
-    values = _read_llm_env()
-    key = values.get("LLM_API_KEY", "")
-    def profile(slot: str, fallback: bool = False) -> dict[str, Any]:
-        p = "LLM_" + slot.upper() + "_"
-        def val(name: str, default: str = "") -> str:
-            raw = values.get(p + name, "")
-            if fallback and not raw:
-                raw = values.get("LLM_" + name, "")
-            return raw or default
-        secret = val("API_KEY")
-        return {"enabled": val("ENABLED", "0").lower() in ("1", "true", "yes", "on"), "provider": val("PROVIDER", "openai-compatible"), "base_url": val("BASE_URL"), "model": val("MODEL"), "api_key": LLM_SECRET_MASK if secret else "", "api_key_configured": bool(secret), "timeout_sec": float(val("TIMEOUT_SEC", "30")), "max_tokens": int(float(val("MAX_TOKENS", "512"))), "temperature": float(val("TEMPERATURE", "0.2")), "system_prompt": val("SYSTEM_PROMPT")}
-    legacy = {
-        "enabled": values.get("LLM_ENABLED", "0").lower() in ("1", "true", "yes", "on"),
-        "advisor_enabled": values.get("LLM_ADVISOR_ENABLED", "0").lower() in ("1", "true", "yes", "on"),
-        "provider": values.get("LLM_PROVIDER") or "openai-compatible",
-        "base_url": values.get("LLM_BASE_URL", ""),
-        "model": values.get("LLM_MODEL", ""),
-        "api_key": LLM_SECRET_MASK if key else "",
-        "api_key_configured": bool(key),
-        "timeout_sec": float(values.get("LLM_TIMEOUT_SEC") or 15),
-        "max_tokens": int(float(values.get("LLM_MAX_TOKENS") or 512)),
-        "temperature": float(values.get("LLM_TEMPERATURE") or 0.2),
-        "system_prompt": values.get("LLM_SYSTEM_PROMPT", ""),
-        "requires_restart": True,
-        "health": {
-            "last_test_ts": _llm_runtime["last_test_ts"],
-            "last_test_ok": _llm_runtime["last_test_ok"],
-            "last_test_error": _llm_runtime["last_test_error"],
-            "last_probe_ts": _llm_runtime["last_probe_ts"],
-            "last_probe_count": _llm_runtime["last_probe_count"],
-            "usage": _llm_usage_snapshot(),
+            if not tx_hash or amount <= 0:
+                continue
+            try:
+                timestamp = float(item.get("timestamp") or 0)
+            except (TypeError, ValueError):
+                timestamp = 0.0
+            rows.append({
+                "domain": "predictions",
+                "direction": "deposit" if activity_type == "DEPOSIT" else "withdrawal",
+                "amount_usd": round(amount, 6),
+                "asset": "USDC/PUSD",
+                "timestamp": timestamp,
+                "tx_hash": tx_hash,
+                "transaction_hash": tx_hash,
+                "status": "confirmed",
+                "confirmed": True,
+                "source": "polymarket_data_api_v2_activity",
+                "explorer_url": f"https://polygonscan.com/tx/{tx_hash}",
+            })
+        pagination = payload.get("pagination") if isinstance(payload.get("pagination"), dict) else {}
+        next_cursor = pagination.get("next_cursor")
+        if not pagination.get("has_more") or not next_cursor or str(next_cursor) == str(cursor):
+            break
+        cursor = str(next_cursor)
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in sorted(rows, key=lambda item: float(item.get("timestamp") or 0), reverse=True):
+        key = f"{row.get('tx_hash')}:{row.get('direction')}:{row.get('amount_usd')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+    perps_error = "Perps 官方资金历史需要 Polymarket 会话授权，当前服务器未配置该会话"
+    return {
+        "available": bool(unique),
+        "wallet": wallet.lower(),
+        "records": unique[:500],
+        "deposits": [r for r in unique if r.get("direction") == "deposit"][:250],
+        "withdrawals": [r for r in unique if r.get("direction") == "withdrawal"][:250],
+        "updated_at": time.time(),
+        "stale": bool(provider_errors),
+        "error": "; ".join(provider_errors) if provider_errors else None,
+        "source": "polymarket_data_api_v2_activity",
+        "providers": {
+            "predictions": {"available": True, "records": len(unique), "source": "Polymarket Data API v2 activity"},
+            "perps": {"available": False, "records": 0, "source": "api.perpetuals.polymarket.com/v1/account/*", "error": perps_error},
         },
+        "official_history_url": "https://polymarket.com/zh/portfolio?tab=history",
+        "note": "仅纳入官方明确标记为 DEPOSIT/WITHDRAWAL 的 Predictions 记录。Perps 请在官网 History 登录后查看。",
     }
-    legacy["primary"] = profile("PRIMARY", True)
-    legacy["secondary"] = profile("SECONDARY", False)
-    return legacy
+
+def _funding_snapshot_sync() -> dict[str, Any]:
+    now = time.time()
+    cached = _FUNDING_CACHE.get("value")
+    if cached is not None and now - float(_FUNDING_CACHE.get("ts", 0.0)) < 20.0:
+        return dict(cached)
+    wallet = _deposit_wallet_address()
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", wallet):
+        value = {
+            "available": False, "wallet": None, "records": [], "deposits": [], "withdrawals": [],
+            "updated_at": now, "stale": True, "error": "wallet_unconfigured",
+            "source": "polymarket_data_api_v2_activity",
+            "official_history_url": "https://polymarket.com/zh/portfolio?tab=history",
+        }
+        _FUNDING_CACHE.update(ts=now, value=value)
+        return value
+    value = _polymarket_activity_funding_snapshot(wallet)
+    _FUNDING_CACHE.update(ts=now, value=value)
+    return value
+
+def _start_funding_refresh() -> bool:
+    if not _FUNDING_REFRESH_LOCK.acquire(blocking=False):
+        return False
+    def refresh() -> None:
+        try:
+            _funding_snapshot_sync()
+        finally:
+            _FUNDING_REFRESH_LOCK.release()
+    threading.Thread(target=refresh, name="wallet-funding-refresh", daemon=True).start()
+    return True
 
 
 def _quote_env(value: str) -> str:
-    # dotenv-compatible double quoted value; escape backslash/quote/newlines.
+    """Encode a value safely for the dotenv file used by the dashboard."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
-def _write_llm_env(payload: LlmSettingsPayload) -> None:
-    if payload.base_url:
-        parsed = urlparse(payload.base_url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise HTTPException(status_code=400, detail="base_url 必须是 http(s) URL")
+class PolymarketSettingsPayload(BaseModel):
+    """Credentials and wallet metadata for the Polymarket execution lane.
+
+    Secrets are write-only.  A masked value or an omitted field leaves the
+    existing secret untouched, which makes a GET -> PUT round trip safe.
+    """
+    login_email: Optional[str] = Field(default=None, max_length=320)
+    deposit_wallet: Optional[str] = Field(default=None, max_length=128)
+    private_key: Optional[str] = Field(default=None, max_length=256)
+    relayer_api_key: Optional[str] = Field(default=None, max_length=512)
+    relayer_api_key_address: Optional[str] = Field(default=None, max_length=128)
+    builder_api_key: Optional[str] = Field(default=None, max_length=512)
+    builder_secret: Optional[str] = Field(default=None, max_length=1024)
+    builder_passphrase: Optional[str] = Field(default=None, max_length=1024)
+
+
+_POLYMARKET_SETTINGS_FIELDS: dict[str, str] = {
+    "login_email": "POLYMARKET_LOGIN_EMAIL",
+    "deposit_wallet": "DEPOSIT_WALLET_ADDRESS",
+    "private_key": "PRIVATE_KEY",
+    "relayer_api_key": "RELAYER_API_KEY",
+    "relayer_api_key_address": "RELAYER_API_KEY_ADDRESS",
+    "builder_api_key": "BUILDER_API_KEY",
+    "builder_secret": "BUILDER_SECRET",
+    "builder_passphrase": "BUILDER_PASSPHRASE",
+}
+_POLYMARKET_SECRET_FIELDS = {
+    "private_key", "relayer_api_key", "builder_api_key", "builder_secret", "builder_passphrase",
+}
+_POLYMARKET_SECRET_MASK = "********"
+
+
+def _polymarket_settings_response() -> dict[str, Any]:
+    values = _control_env_values()
+    # FUNDER_ADDRESS is retained as a read-only compatibility fallback for
+    # older deployments that predate DEPOSIT_WALLET_ADDRESS.
+    deposit = (values.get("DEPOSIT_WALLET_ADDRESS") or values.get("FUNDER_ADDRESS")
+               or _deposit_wallet_address())
+    raw: dict[str, str] = {
+        "login_email": values.get("POLYMARKET_LOGIN_EMAIL", ""),
+        "deposit_wallet": deposit,
+        "relayer_api_key_address": values.get("RELAYER_API_KEY_ADDRESS", ""),
+    }
+    configured: dict[str, bool] = {}
+    response: dict[str, Any] = {}
+    for field, env_key in _POLYMARKET_SETTINGS_FIELDS.items():
+        value = values.get(env_key, "")
+        if field == "deposit_wallet" and not value:
+            value = deposit
+        configured[field] = bool(str(value or "").strip())
+        if field in _POLYMARKET_SECRET_FIELDS:
+            response[field] = _POLYMARKET_SECRET_MASK if configured[field] else ""
+        else:
+            response[field] = str(value or "")
+    response["configured"] = configured
+    response["requires_restart"] = True
+    return response
+
+
+def _write_polymarket_env(payload: PolymarketSettingsPayload) -> None:
     env_path = ROOT / ".env"
     original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    updates: dict[str, str] = {}
+    for field, env_key in _POLYMARKET_SETTINGS_FIELDS.items():
+        value = getattr(payload, field)
+        if value is None:
+            continue
+        value = str(value).strip()
+        # Secret inputs are write-only.  Browsers send an empty value when a
+        # masked field was left unchanged, so never erase a configured secret
+        # in that case.  Clearing a secret is intentionally unavailable here.
+        if field in _POLYMARKET_SECRET_FIELDS and (not value or value == _POLYMARKET_SECRET_MASK):
+            continue
+        updates[env_key] = value
+        # Keep the current process in sync for status/preflight reads. Workers
+        # still need a restart to reload credentials, as documented by the UI.
+        os.environ[env_key] = value
+        if field == "deposit_wallet":
+            os.environ["FUNDER_ADDRESS"] = value
+    if not updates:
+        return
     lines = original.splitlines()
-    primary = payload.primary or {}
-    secondary = payload.secondary or {}
-    def pick(obj: dict[str, Any], name: str, fallback: Any) -> Any:
-        value = obj.get(name)
-        return fallback if value is None else value
-    updates = {
-        "LLM_ENABLED": "1" if payload.enabled else "0",
-        "LLM_ADVISOR_ENABLED": "1" if payload.advisor_enabled else "0",
-        "LLM_PROVIDER": payload.provider.strip() or "openai-compatible",
-        "LLM_BASE_URL": payload.base_url.strip(),
-        "LLM_MODEL": payload.model.strip(),
-        "LLM_TIMEOUT_SEC": str(payload.timeout_sec),
-        "LLM_MAX_TOKENS": str(payload.max_tokens),
-        "LLM_TEMPERATURE": str(payload.temperature),
-        "LLM_SYSTEM_PROMPT": payload.system_prompt,
-    }
-    if payload.api_key is not None and payload.api_key.strip() and payload.api_key.strip() != LLM_SECRET_MASK:
-        updates["LLM_API_KEY"] = payload.api_key.strip()
-    for slot, obj, fallback in (("PRIMARY", primary, payload), ("SECONDARY", secondary, None)):
-        prefix = "LLM_" + slot + "_"
-        updates[prefix + "ENABLED"] = "1" if bool(pick(obj, "enabled", getattr(fallback, "enabled", False))) else "0"
-        updates[prefix + "PROVIDER"] = str(pick(obj, "provider", getattr(fallback, "provider", "openai-compatible")) or "openai-compatible")
-        updates[prefix + "BASE_URL"] = str(pick(obj, "base_url", getattr(fallback, "base_url", "")) or "")
-        updates[prefix + "MODEL"] = str(pick(obj, "model", getattr(fallback, "model", "")) or "")
-        updates[prefix + "TIMEOUT_SEC"] = str(pick(obj, "timeout_sec", getattr(fallback, "timeout_sec", 30)) or 30)
-        updates[prefix + "MAX_TOKENS"] = str(pick(obj, "max_tokens", getattr(fallback, "max_tokens", 512)) or 512)
-        updates[prefix + "TEMPERATURE"] = str(pick(obj, "temperature", getattr(fallback, "temperature", 0.2)) or 0.2)
-        updates[prefix + "SYSTEM_PROMPT"] = str(pick(obj, "system_prompt", getattr(fallback, "system_prompt", "")) or "")
-        key_value = pick(obj, "api_key", None)
-        if isinstance(key_value, str) and key_value.strip() and key_value.strip() != LLM_SECRET_MASK:
-            updates[prefix + "API_KEY"] = key_value.strip()
     seen: set[str] = set()
     out: list[str] = []
     key_re = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
@@ -363,6 +550,7 @@ def _write_llm_env(payload: LlmSettingsPayload) -> None:
     tmp = env_path.with_suffix(".env.tmp")
     tmp.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
     tmp.replace(env_path)
+    globals().pop("_DOTENV_CACHE", None)
     try:
         os.chmod(env_path, 0o600)
     except OSError:
@@ -400,7 +588,13 @@ _state: dict[str, Any] = {
     "agent_status": {},
 }
 
-OPENCLAW_AGENT_IDS = ("desk", "search", "whale", "shill", "risk", "sniper", "exit", "rug")
+# The OpenClaw heartbeat publisher owns the eight workflow roles below.  The
+# weather/sports paper feeds are separate workers and intentionally do not
+# publish OpenClaw role heartbeats.  Keep the two sets distinct so a missing
+# optional feed cannot invalidate an otherwise healthy heartbeat and make the
+# UI fall back to an all-zero queue snapshot.
+OPENCLAW_AGENT_IDS = ("desk", "search", "whale", "shill", "risk", "sniper", "exit", "rug", "weather", "sports")
+OPENCLAW_WORKFLOW_AGENT_IDS = ("desk", "search", "whale", "shill", "risk", "sniper", "exit", "rug")
 
 
 def _openclaw_scope_defaults() -> tuple[dict[str, str], dict[str, Any]]:
@@ -431,8 +625,9 @@ _SLOW_LOOP_MAX_AGE_SEC = 1200          # timer cadence 10min + margin
 
 def _slow_loop_overlay(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Overlay REAL per-role slow-loop status (agents/run.py) onto the base
-    snapshot.  Read-only and failure-silent: missing/stale file changes
-    nothing."""
+    snapshot.  Roles the slow loop actually ran show their true stage and
+    timings; everything else keeps the base entry.  Read-only and failure-
+    silent: a missing or stale file changes nothing."""
     try:
         if not AGENTS_STATUS_PATH.exists():
             return snapshot
@@ -479,17 +674,35 @@ def _agent_status_snapshot() -> dict[str, Any]:
                     except (OSError, ProcessLookupError, ValueError):
                         pid_alive = False
                 roles = payload.get("roles")
-                if instance == expected and pid_alive and isinstance(roles, dict) and all(role in roles for role in OPENCLAW_AGENT_IDS):
+                if instance == expected and pid_alive and isinstance(roles, dict) and all(role in roles for role in OPENCLAW_WORKFLOW_AGENT_IDS):
                     default_scope, default_execution = _openclaw_scope_defaults()
-                    payload_models = payload.get("model_calls") or payload.get("models") or {}
                     normalized: dict[str, Any] = {}
                     for role in OPENCLAW_AGENT_IDS:
                         item = dict(roles.get(role) or {})
+                        # Weather and sports are isolated Paper producers, not
+                        # OpenClaw workflow roles.  Add a truthful synthetic
+                        # status for their cards while retaining the real
+                        # queue/heartbeat values for the eight roles above.
+                        if role not in roles:
+                            meta = _state.get(f"{role}_meta") or {}
+                            running_feed = bool(meta.get("running"))
+                            feed_queue = meta.get("queue_depth")
+                            if feed_queue is None:
+                                feed_queue = meta.get("orders_new") or 0
+                            item = {
+                                "status": "running" if running_feed else "offline",
+                                "heartbeat_ts": meta.get("heartbeat_ts"),
+                                "queue_depth": int(feed_queue or 0),
+                                "market": role.upper(),
+                                "mode": "paper",
+                                "detail": "独立 Paper 数据服务；无 OpenClaw 下单权限",
+                                "last_decision_id": 0,
+                                "last_order_id": 0,
+                            }
                         item.setdefault("data_scope", dict(default_scope))
                         if isinstance(item.get("data_scope"), str):
                             item["data_scope"] = dict(default_scope)
                         item.setdefault("execution_scope", default_execution.get(role, "read_only"))
-                        item.setdefault("model_calls", payload_models if isinstance(payload_models, dict) else {})
                         normalized[role] = item
                     return _slow_loop_overlay(normalized)
     except (OSError, ValueError, TypeError):
@@ -497,14 +710,32 @@ def _agent_status_snapshot() -> dict[str, Any]:
     running = bool(_state.get("bot_running"))
     paper_mode = _state.get("bot_mode") != "live"
     default_scope, default_execution = _openclaw_scope_defaults()
+
+    # Fetch lifetime last IDs for fallback when today_counts is unavailable
+    last_decision_id = 0
+    last_order_id = 0
+    try:
+        import sqlite3
+        conn = sqlite3.connect(str(DB_PATH), timeout=2.0)
+        cursor = conn.cursor()
+        cursor.execute("SELECT MAX(id) FROM decisions")
+        row = cursor.fetchone()
+        last_decision_id = int(row[0] or 0)
+        cursor.execute("SELECT MAX(id) FROM orders")
+        row = cursor.fetchone()
+        last_order_id = int(row[0] or 0)
+        conn.close()
+    except Exception:
+        pass
+
     result: dict[str, Any] = {}
     for agent in OPENCLAW_AGENT_IDS:
         # The local Paper publisher represents all eight roles.  A role with
         # an empty queue is healthy and waiting, so expose it as running;
         # Paper mode itself remains the permission boundary for execution.
         status = "running" if running else "offline"
-        result[agent] = {"status": status, "heartbeat_ts": time.time() if running else None, "queue_depth": 0, "market": "BTC/ETH", "mode": "paper" if paper_mode else "live", "detail": "Paper service; no OpenClaw signing permission" if paper_mode else "driven by strategy service"}
-        result[agent].update({"data_scope": dict(default_scope), "execution_scope": default_execution.get(agent, "read_only"), "model_calls": {"primary": "waiting", "secondary": "waiting"}})
+        result[agent] = {"status": status, "heartbeat_ts": time.time() if running else None, "queue_depth": 0, "market": "BTC/ETH", "mode": "paper" if paper_mode else "live", "detail": "Paper service; no OpenClaw signing permission" if paper_mode else "driven by strategy service", "last_decision_id": last_decision_id, "last_order_id": last_order_id}
+        result[agent].update({"data_scope": dict(default_scope), "execution_scope": default_execution.get(agent, "read_only")})
     return _slow_loop_overlay(result)
 
 def _openclaw_bridge_snapshot() -> dict[str, Any]:
@@ -523,21 +754,8 @@ def _openclaw_bridge_snapshot() -> dict[str, Any]:
 # Keep one service instance so paper decisions/exposure accumulate across
 # dashboard polling cycles.  It has no live client and is deliberately not
 # shared with the BTC/ETH workers.
-def _build_sports_data_source():
-    """Bookmaker-consensus probabilities when ODDS_API_KEY is set; None keeps
-    the market-implied fallback (edge stays ~0, gate stays quiet)."""
-    api_key = os.environ.get("ODDS_API_KEY", "").strip()
-    switch = os.environ.get("SPORTS_ODDS_SOURCE", "the-odds-api").strip().lower()
-    if not api_key or switch in ("off", "0", "false", "none"):
-        return None
-    try:
-        from bot.feeds.odds_consensus import OddsConsensusSource
-        return OddsConsensusSource(api_key=api_key)
-    except Exception:
-        return None
-
-
-_sports_service = SportsPaperService(cfg, data_source=_build_sports_data_source())
+# WEATHER/SPORTS are produced by independent Paper workers. The dashboard
+# consumes atomic snapshots and never starts a second trading/scanning loop.
 
 _PRICE_HISTORY_LIMIT = 180
 
@@ -694,27 +912,59 @@ def _row(r: sqlite3.Row) -> dict:
 
 
 def local_day_start_ts(now: Optional[float] = None) -> float:
-    local_now = datetime.fromtimestamp(now if now is not None else time.time())
-    return datetime.combine(local_now.date(), dt_time.min).timestamp()
+    """Start of the current Beijing trading day, shared with bot.store."""
+    local_now = datetime.fromtimestamp(now if now is not None else time.time(), TRADING_TIMEZONE)
+    return datetime.combine(local_now.date(), dt_time.min, tzinfo=TRADING_TIMEZONE).timestamp()
 
 
 def recent_decisions(limit: int = 50, since_id: int = 0) -> list[dict]:
     if not DB_PATH.exists():
         return []
     with db() as c:
-        rows = c.execute(
-            "SELECT id, ts, asset, market_slug, side, t_remaining, ask_price, ask_size, "
-            "action, reason, dry_run FROM decisions WHERE id > ? "
-            "ORDER BY id DESC LIMIT ?",
-            (since_id, limit),
-        ).fetchall()
-        return [_row(r) for r in rows]
+        # BTC/ETH emit many SKIP rows per cycle. A single global LIMIT hid the
+        # independent WEATHER/SPORTS Paper activity from the realtime panel.
+        # Keep incremental consumers lossless; for the dashboard preview use a
+        # bounded newest-per-asset window and merge it by event id.
+        if since_id:
+            rows = c.execute(
+                "SELECT id, ts, asset, market_slug, side, t_remaining, ask_price, ask_size, "
+                "action, reason, dry_run FROM decisions WHERE id > ? "
+                "ORDER BY id DESC LIMIT ?",
+                (since_id, limit),
+            ).fetchall()
+            return [_row(r) for r in rows]
+        assets = ("BTC", "ETH", "WEATHER", "SPORTS")
+        per_asset = max(4, min(30, math.ceil(max(1, int(limit)) / len(assets))))
+        rows: list[dict] = []
+        for asset in assets:
+            asset_rows = c.execute(
+                "SELECT id, ts, asset, market_slug, side, t_remaining, ask_price, ask_size, "
+                "action, reason, dry_run FROM decisions WHERE asset=? "
+                "ORDER BY id DESC LIMIT ?",
+                (asset, per_asset),
+            ).fetchall()
+            rows.extend(_row(r) for r in asset_rows)
+        rows.sort(key=lambda row: int(row.get("id") or 0), reverse=True)
+        return rows[:max(1, int(limit))]
 
 
-def recent_orders(limit: int = 50, since_id: int = 0) -> list[dict]:
+def recent_orders(limit: int = 50, since_id: int = 0, *, offset: int = 0,
+                  lane: str = "all", connection: Optional[sqlite3.Connection] = None) -> list[dict]:
     if not DB_PATH.exists():
         return []
-    with db() as c:
+    if lane not in ("all", "paper", "live"):
+        raise ValueError("invalid order lane")
+    if connection is None:
+        with closing(db()) as c:
+            return recent_orders(limit, since_id, offset=offset, lane=lane, connection=c)
+    # The history route passes its read transaction so COUNT and rows use the
+    # same SQLite snapshot. Reuse the established result/exit projection.
+    with connection as c:
+        lane_filter = "" if lane == "all" else " AND o.dry_run=?"
+        params = [since_id]
+        if lane != "all":
+            params.append(1 if lane == "paper" else 0)
+        params.extend([max(1, min(int(limit), 200)), max(0, int(offset))])
         rows = c.execute(
             "SELECT o.id, o.ts, o.market_slug, o.condition_id, o.token_id, "
             "o.asset, o.side, o.size, o.price, o.order_id, o.status, o.filled_size, "
@@ -729,8 +979,8 @@ def recent_orders(limit: int = 50, since_id: int = 0) -> list[dict]:
             "  GROUP BY condition_id, token_id, dry_run"
             ") x ON x.condition_id=o.condition_id "
             "AND x.token_id=o.token_id AND x.dry_run=o.dry_run "
-            "WHERE o.id > ? ORDER BY o.id DESC LIMIT ?",
-            (since_id, limit),
+            f"WHERE o.id > ?{lane_filter} ORDER BY o.id DESC LIMIT ? OFFSET ?",
+            params,
         ).fetchall()
         out = []
         for r in rows:
@@ -797,6 +1047,20 @@ def recent_orders(limit: int = 50, since_id: int = 0) -> list[dict]:
         return out
 
 
+def _orders_total(connection: Optional[sqlite3.Connection] = None, lane: str = "all") -> int:
+    """Count ledger rows, including exits/rejections, never the 30-row window."""
+    if not DB_PATH.exists():
+        return 0
+    if lane not in ("all", "paper", "live"):
+        raise ValueError("invalid order lane")
+    if connection is None:
+        with closing(db()) as c:
+            return _orders_total(c, lane)
+    where = "" if lane == "all" else " WHERE dry_run=?"
+    params = () if lane == "all" else (1 if lane == "paper" else 0,)
+    return int(connection.execute("SELECT COUNT(*) FROM orders" + where, params).fetchone()[0])
+
+
 def _is_exit_unmatched_error(error: object) -> bool:
     """True for an exchange liquidity miss that is safe to retry.
 
@@ -814,242 +1078,41 @@ def _is_exit_unmatched_error(error: object) -> bool:
     )
 
 
+def _today_counts() -> dict[str, Any]:
+    """Return Beijing-trading-day cumulative decision and order counts.
+
+    Resets at 00:00 Beijing time (UTC+8). Falls back to zero when the DB is
+    unavailable; the frontend degrades to lifetime last_*_id when this returns None.
+    """
+    try:
+        # Use the same Beijing trading day as the worker risk gate and daily PnL.
+        since_ts = int(local_day_start_ts())
+
+        import sqlite3
+        conn = sqlite3.connect(str(DB_PATH), timeout=2.0)
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT COUNT(*) FROM decisions WHERE ts >= ?", (since_ts,))
+        decisions = int(cursor.fetchone()[0] or 0)
+
+        cursor.execute("SELECT COUNT(*) FROM orders WHERE ts >= ?", (since_ts,))
+        orders = int(cursor.fetchone()[0] or 0)
+
+        conn.close()
+
+        return {"decisions": decisions, "orders": orders, "since": since_ts}
+    except Exception:
+        return {"decisions": 0, "orders": 0, "since": 0}
+
+
 def realized_pnl_today() -> dict:
     """Read the same canonical PnL summary used by the bot risk gate.
 
     Resolution lookups run in the background; the API must remain a local,
     bounded-latency read even when Gamma is slow or unavailable.
     """
+    # Select the active ledger; Paper must not read the live wallet ledger.
     return realized_pnl_summary_today(_state.get("bot_mode") != "live")
-
-
-_paper_open_cache: dict[str, Any] = {"ts": 0.0, "n": 0, "usd": 0.0}
-
-
-def _paper_open_stats() -> tuple[int, float]:
-    """Open (unresolved) paper entries: count and notional, 2s cached."""
-    now = time.time()
-    if now - _paper_open_cache["ts"] > 2.0:
-        n, usd = 0, 0.0
-        try:
-            with db() as c:
-                row = c.execute(
-                    "SELECT COUNT(*), COALESCE(SUM((o.size-COALESCE(x.exit_size,0))*o.price),0) "
-                    "FROM orders o LEFT JOIN (SELECT condition_id, token_id, dry_run, "
-                    "SUM(size) AS exit_size FROM orders WHERE status='exit_dry_run' "
-                    "GROUP BY condition_id, token_id, dry_run) x "
-                    "ON x.condition_id=o.condition_id AND x.token_id=o.token_id AND x.dry_run=o.dry_run "
-                    "WHERE o.dry_run=1 AND o.status='dry_run' AND o.side IN ('UP','DOWN') "
-                    "AND NOT EXISTS (SELECT 1 FROM resolutions r WHERE r.condition_id=o.condition_id) "
-                    "AND o.size-COALESCE(x.exit_size,0) > 0.02"
-                ).fetchone()
-            if row:
-                n, usd = int(row[0] or 0), float(row[1] or 0.0)
-        except Exception:
-            pass
-        _paper_open_cache.update(ts=now, n=n, usd=round(usd, 4))
-    return _paper_open_cache["n"], _paper_open_cache["usd"]
-
-_ledger_totals_cache: dict[str, Any] = {"ts": 0.0, "decisions": 0, "orders": 0}
-
-
-def _ledger_totals() -> dict[str, int]:
-    """Real ledger totals (MAX id) for the bottom bar, 2s cached."""
-    now = time.time()
-    if now - _ledger_totals_cache["ts"] > 2.0:
-        try:
-            with db() as c:
-                d = c.execute("SELECT COALESCE(MAX(id),0) FROM decisions").fetchone()[0]
-                o = c.execute("SELECT COALESCE(MAX(id),0) FROM orders").fetchone()[0]
-            _ledger_totals_cache.update(ts=now, decisions=int(d), orders=int(o))
-        except Exception:
-            _ledger_totals_cache["ts"] = now
-    return {"decisions": _ledger_totals_cache["decisions"],
-            "orders": _ledger_totals_cache["orders"]}
-
-_feeds_status_cache: dict[str, Any] = {"ts": 0.0, "value": {}}
-
-
-def _feeds_status() -> dict[str, Any]:
-    """External-feed health for the UI, 3s cached."""
-    now = time.monotonic()
-    if now - _feeds_status_cache["ts"] < 3.0:
-        return _feeds_status_cache["value"]
-    kalshi = dict(_state.get("kalshi_weather") or {})
-    try:
-        from bot.feeds.kalshi_weather import LAST_STATS
-        kalshi.setdefault("scanned", LAST_STATS.get("scanned", 0))
-        kalshi.setdefault("quoted", LAST_STATS.get("quoted", 0))
-    except Exception:
-        pass
-    odds: dict[str, Any] = {
-        "source": type(getattr(_sports_service, "data_source", None)).__name__,
-    }
-    try:
-        budget_path = ROOT / "agents" / "out" / "odds_budget.json"
-        if budget_path.exists():
-            odds["remaining"] = json.loads(budget_path.read_text()).get("remaining")
-        matches_path = ROOT / "agents" / "out" / "odds_matches.jsonl"
-        odds["matches"] = sum(1 for _ in matches_path.open()) if matches_path.exists() else 0
-        src = getattr(_sports_service, "data_source", None)
-        cache = getattr(src, "_cache", None)
-        if isinstance(cache, dict):
-            odds["events_cached"] = sum(len(v[1]) for v in cache.values())
-    except Exception:
-        pass
-    value = {"kalshi_weather": kalshi, "odds": odds}
-    _feeds_status_cache.update(ts=now, value=value)
-    return value
-
-
-
-_paper_positions_cache: dict[str, Any] = {"ts": 0.0, "rows": []}
-
-
-def _paper_positions() -> list[dict[str, Any]]:
-    """Unresolved dry-run entries (the rows behind the paper open value)."""
-    now = time.time()
-    if now - _paper_positions_cache["ts"] > 2.0:
-        rows: list[dict[str, Any]] = []
-        try:
-            with db() as c:
-                for r in c.execute(
-                    "SELECT o.ts, o.market_slug, COALESCE(o.asset,'BTC') AS asset, o.side, "
-                    "o.size-COALESCE(x.exit_size,0) AS size, o.price FROM orders o "
-                    "LEFT JOIN (SELECT condition_id, token_id, dry_run, SUM(size) AS exit_size "
-                    "FROM orders WHERE status='exit_dry_run' GROUP BY condition_id, token_id, dry_run) x "
-                    "ON x.condition_id=o.condition_id AND x.token_id=o.token_id AND x.dry_run=o.dry_run "
-                    "WHERE o.dry_run=1 AND o.status='dry_run' AND o.side IN ('UP','DOWN') "
-                    "AND NOT EXISTS (SELECT 1 FROM resolutions r WHERE r.condition_id=o.condition_id) "
-                    "AND o.size-COALESCE(x.exit_size,0) > 0.02 ORDER BY o.ts DESC LIMIT 50"
-                ):
-                    ts, slug, asset, side, size, price = r
-                    rows.append({
-                        "ts": ts, "market_slug": slug, "asset": asset,
-                        "side": side, "size": size, "price": price,
-                        "notional_usd": round((size or 0) * (price or 0), 4),
-                    })
-        except Exception:
-            rows = _paper_positions_cache["rows"]
-        _paper_positions_cache.update(ts=now, rows=rows)
-    return _paper_positions_cache["rows"]
-
-
-_asset_pnl_cache: dict[str, Any] = {"ts": 0.0, "key": None, "value": {}}
-
-
-def _asset_lane_pnl(period_start: float) -> dict[str, dict[str, Any]]:
-    """Settled ENTRY PnL per (lane, asset) since period_start.
-
-    Entry-order scope (exits excluded), matching backtest attribution; the
-    headline pnl stays the canonical store number -- this powers the per-
-    asset cards only."""
-    now = time.time()
-    if now - _asset_pnl_cache["ts"] > 5.0 or _asset_pnl_cache["key"] != int(period_start):
-        out: dict[str, dict[str, Any]] = {"paper": {}, "live": {}}
-        try:
-            with db() as c:
-                for r in c.execute(
-                    "SELECT COALESCE(o.asset,'BTC'), o.dry_run, o.side, o.token_id, "
-                    "o.size, o.price, o.filled_size, o.status, r.winning_token "
-                    "FROM orders o JOIN resolutions r ON r.condition_id=o.condition_id "
-                    "WHERE r.resolved_ts >= ? AND o.side IN ('UP','DOWN') "
-                    "AND o.status IN ('filled','matched','dry_run')",
-                    (period_start,),
-                ):
-                    asset, dry, _side, tok, size, price, filled, status, win_tok = r
-                    if not price or not (0 < price < 1):
-                        continue
-                    if status in ("filled", "matched"):
-                        stake = filled or (size or 0) * price  # USD notional
-                        shares = stake / price
-                    else:
-                        shares = size or 0.0
-                        stake = shares * price
-                    if shares <= 0:
-                        continue
-                    lane = "paper" if dry else "live"
-                    a = out[lane].setdefault(asset, {"realized_usd": 0.0, "wins": 0, "losses": 0})
-                    if tok == win_tok:
-                        a["realized_usd"] += shares * (1 - price)
-                        a["wins"] += 1
-                    else:
-                        a["realized_usd"] -= stake
-                        a["losses"] += 1
-            for lane in out.values():
-                for a in lane.values():
-                    a["realized_usd"] = round(a["realized_usd"], 4)
-        except Exception:
-            out = _asset_pnl_cache["value"]
-        _asset_pnl_cache.update(ts=now, key=int(period_start), value=out)
-    return _asset_pnl_cache["value"]
-
-
-def _mode_split() -> dict[str, Any]:
-    """Paper and live KPI families side by side so the UI can label lanes.
-
-    balance_pusd stays chain-truth and mode-free; this block covers realized
-    PnL (today), win/loss, pending and open exposure per lane."""
-    paper = dict(realized_pnl_summary_today(True))
-    live = dict(realized_pnl_summary_today(False))
-    n, usd = _paper_open_stats()
-    paper.update(open_count=n, open_value_usd=usd)
-    live_positions = _filter_active_positions(_state.get("positions") or [])
-    live_value = 0.0
-    for item in live_positions:
-        try:
-            live_value += float(item.get("size") or 0) * float(item.get("curPrice") or 0)
-        except (TypeError, ValueError):
-            continue
-    live.update(open_count=len(live_positions), open_value_usd=round(live_value, 4))
-    paper["capital_base_usd"] = round(float(getattr(cfg, "paper_equity_usd", 100.0)), 2)
-    live["capital_base_usd"] = round(float(_state.get("balance_pusd") or 0.0) + live_value, 4)
-    # by_asset now arrives inside the store summaries themselves (lot
-    # accounting, patch #20); the entry-attribution helper is retired from
-    # this path so cards and KPIs are views of one computation.
-    paper.setdefault("by_asset", {})
-    live.setdefault("by_asset", {})
-    return {"paper": paper, "live": live}
-
-
-
-_slow_loop_cache: dict[str, Any] = {"key": None, "value": {}}
-
-
-def _slow_loop_extras() -> dict[str, Any]:
-    """Pending agent proposals + latest desk digest, mtime-cached."""
-    props_path = ROOT / "agents" / "out" / "proposals.jsonl"
-    dig_path = ROOT / "agents" / "out" / "digests.jsonl"
-    try:
-        key = (props_path.stat().st_mtime if props_path.exists() else 0,
-               dig_path.stat().st_mtime if dig_path.exists() else 0)
-    except OSError:
-        key = (0, 0)
-    if _slow_loop_cache["key"] == key:
-        return _slow_loop_cache["value"]
-    proposals, digest = [], None
-    try:
-        if props_path.exists():
-            latest: dict[str, dict] = {}
-            for line in props_path.read_text(encoding="utf-8").strip().splitlines()[-40:]:
-                try:
-                    p = json.loads(line)
-                except ValueError:
-                    continue
-                if p.get("status") == "PENDING_HUMAN":
-                    latest[str(p.get("key")) + ":" + str(p.get("proposed"))] = p
-            proposals = sorted(latest.values(), key=lambda p: -float(p.get("ts") or 0))[:6]
-        if dig_path.exists():
-            tail = dig_path.read_text(encoding="utf-8").strip().splitlines()
-            if tail:
-                d = json.loads(tail[-1])
-                digest = {k: d.get(k) for k in (
-                    "period", "reviews", "total_pnl_usd", "win_rate", "consensus", "ts")}
-    except (OSError, ValueError):
-        pass
-    value = {"proposals": proposals, "digest": digest}
-    _slow_loop_cache.update(key=key, value=value)
-    return value
 
 
 _resolved_cache: dict[str, Optional[str]] = {}
@@ -1257,18 +1320,10 @@ async def poll_btc_signal_loop():
             _state["btc_signal"] = _signal_dict(sig)
             _record_price_history("BTC", m["market_slug"], sig)
             _state["errors"].pop("btc_signal", None)
-            _btc_signal_ok["ts"] = time.time()
         except Exception as e:
             _state["btc_signal"] = None
-            # Window-boundary candle lag is expected; surface only after
-            # 30s of continuous failure (same policy as eth_signal).
-            if time.time() - _btc_signal_ok["ts"] > 30.0:
-                _state["errors"]["btc_signal"] = str(e)
+            _state["errors"]["btc_signal"] = str(e)
         await asyncio.sleep(1.0)
-
-
-_eth_signal_ok = {"ts": time.time()}
-_btc_signal_ok = {"ts": time.time()}
 
 
 async def poll_eth_signal_loop():
@@ -1294,13 +1349,9 @@ async def poll_eth_signal_loop():
             _state["eth_signal"] = _signal_dict(sig)
             _record_price_history("ETH", m["market_slug"], sig)
             _state["errors"].pop("eth_signal", None)
-            _eth_signal_ok["ts"] = time.time()
         except Exception as e:
             _state["eth_signal"] = None
-            # Debounce transient feed hiccups: surface only after 30s of
-            # continuous failure so one bad poll cannot red-flag the UI.
-            if time.time() - _eth_signal_ok["ts"] > 30.0:
-                _state["errors"]["eth_signal"] = str(e)
+            _state["errors"]["eth_signal"] = str(e)
         await asyncio.sleep(1.0)
 
 
@@ -1317,44 +1368,42 @@ async def poll_positions_loop():
         try:
             r = await asyncio.to_thread(
                 requests.get,
-                "https://data-api.polymarket.com/positions",
+                "https://data-api.polymarket.com/v2/positions",
                 params={"user": deposit_wallet},
                 timeout=3,
             )
             r.raise_for_status()
-            _state["positions"] = r.json()
-            _state["errors"].pop("positions", None)
-        except Exception as e:
-            _state["positions"] = []
-            _state["errors"]["positions"] = str(e)
-
-        try:
-            r = await asyncio.to_thread(
-                requests.get,
-                "https://data-api.polymarket.com/value",
-                params={"user": deposit_wallet},
-                timeout=3,
-            )
-            r.raise_for_status()
-            data = r.json()
-            # The legacy endpoint returns [{value: ...}], while the current
-            # v2 endpoint returns {data: {value: ...}}. Accept both shapes.
-            if isinstance(data, list) and data:
-                value = data[0].get("value") if isinstance(data[0], dict) else None
-            elif isinstance(data, dict) and isinstance(data.get("data"), dict):
-                value = data["data"].get("value")
+            payload = r.json()
+            # Data API v2 wraps rows in {"data": [...]} while older compatible
+            # deployments returned a bare list. Accept both shapes so an API
+            # rollout cannot silently clear the account state.
+            if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                positions = payload["data"]
+            elif isinstance(payload, list):
+                positions = payload
             else:
-                value = None
-            if value is None:
-                raise ValueError("value API response missing value")
-            parsed_value = float(value)
-            if not math.isfinite(parsed_value) or parsed_value < 0:
-                raise ValueError("value API returned invalid value")
-            _state["value_usd"] = parsed_value
+                raise ValueError("positions API response missing data list")
+            _state["positions"] = positions
+            # The /value endpoint includes redeemable/settled positions.  The
+            # dashboard's "持仓市值" is the active risk position value, so
+            # derive it from the same filtered positions shown in the modal.
+            active_positions = _filter_active_positions(positions)
+            active_value = 0.0
+            for position in active_positions:
+                current_value = position.get("currentValue")
+                if current_value is None:
+                    current_value = (position.get("size") or 0) * (position.get("curPrice") or 0)
+                try:
+                    active_value += max(0.0, float(current_value or 0.0))
+                except (TypeError, ValueError):
+                    continue
+            _state["value_usd"] = round(active_value, 4)
+            _state["errors"].pop("positions", None)
             _state["errors"].pop("value", None)
         except Exception as e:
+            _state["positions"] = []
             _state["value_usd"] = None
-            _state["errors"]["value"] = str(e)
+            _state["errors"]["positions"] = str(e)
 
         await asyncio.sleep(2.0)
 
@@ -1417,7 +1466,6 @@ def _weather_feed_snapshot() -> list[dict[str, Any]]:
         try:
             forecast = fetch_ensemble_forecast(cfg, market.city_key, market.target_date)
             signal = build_signal(cfg, market, forecast)
-            _maybe_weather_paper_entry(market, signal)
             mean_f = forecast.low_mean if market.metric == "low" else forecast.high_mean
             probability = (
                 signal.model_yes_probability
@@ -1448,7 +1496,7 @@ def _weather_feed_snapshot() -> list[dict[str, Any]]:
     # Weather markets can be absent between event batches.  Keep the card a
     # useful real-time feed by showing today's ensemble forecast for configured
     # cities even when there is no tradable market to attach it to.
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(TRADING_TIMEZONE).date()
     try:
         city_keys = configured_city_keys(cfg)
     except Exception:
@@ -1478,16 +1526,20 @@ def _weather_feed_snapshot() -> list[dict[str, Any]]:
 
 
 async def poll_weather_loop():
-    """Refresh the read-only weather feed without touching live trading."""
+    """Consume the weather worker's persisted Paper state without producing orders."""
     while True:
         try:
-            _state["weather"] = await asyncio.to_thread(_weather_feed_snapshot)
-            _state["errors"].pop("weather", None)
+            snapshot = await asyncio.to_thread(read_paper_feed_snapshot, "WEATHER")
+            _state["weather"] = snapshot.get("rows") or []
+            _state["weather_meta"] = snapshot
+            if snapshot.get("error"):
+                _state["errors"]["weather"] = str(snapshot["error"])[:500]
+            else:
+                _state["errors"].pop("weather", None)
         except Exception as exc:
             _state["weather"] = []
             _state["errors"]["weather"] = str(exc)
-        interval = max(30.0, min(float(getattr(cfg, "weather_scan_interval_sec", 300.0)), 120.0))
-        await asyncio.sleep(interval)
+        await asyncio.sleep(3.0)
 
 
 def _sports_feed_snapshot(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1518,55 +1570,21 @@ def _sports_feed_snapshot(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def poll_sports_loop():
-    """Run the independent sports paper scanner; live mode is impossible."""
+    """Read the sole sports Paper producer instead of a second in-memory scanner."""
     while True:
         try:
-            snapshot = await asyncio.to_thread(_sports_service.run_once)
-            _state["sports"] = _sports_feed_snapshot(snapshot)
+            snapshot = await asyncio.to_thread(read_paper_feed_snapshot, "SPORTS")
+            _state["sports"] = snapshot.get("rows") or []
             _state["sports_meta"] = snapshot
-            _persist_sports_paper(snapshot)
-            _state["errors"].pop("sports", None)
+            if snapshot.get("error"):
+                _state["errors"]["sports"] = str(snapshot["error"])[:500]
+            else:
+                _state["errors"].pop("sports", None)
         except Exception as exc:
             _state["sports"] = []
             _state["sports_meta"] = {"enabled": bool(getattr(cfg, "sports_enabled", False)), "mode": "paper", "status": "error", "paper_only": True, "live_orders": False}
             _state["errors"]["sports"] = str(exc)
-        # Gamma pagination can be slow; keep a bounded dashboard cadence.
-        await asyncio.sleep(60.0)
-
-
-async def poll_kalshi_weather_loop():
-    """Kalshi daily high-temp brackets vs the Open-Meteo ensemble model.
-
-    Reference prices only -- paper entries land in OUR ledger through the
-    same hook the Polymarket weather branch uses; settlements are polled
-    from Kalshi's public API into the local resolutions table."""
-    if os.environ.get("KALSHI_WEATHER_ENABLED", "true").strip().lower() not in (
-            "1", "true", "yes", "on"):
-        return
-    from bot.feeds.kalshi_weather import (
-        fetch_kalshi_weather_markets,
-        resolve_kalshi_settlements,
-    )
-    while True:
-        try:
-            markets = await asyncio.to_thread(fetch_kalshi_weather_markets)
-            for market in markets:
-                try:
-                    forecast = await asyncio.to_thread(
-                        fetch_ensemble_forecast, cfg, market.city_key, market.target_date)
-                except Exception:
-                    continue
-                signal = build_signal(cfg, market, forecast)
-                _maybe_weather_paper_entry(market, signal)
-            settled = await asyncio.to_thread(resolve_kalshi_settlements)
-            _state["kalshi_weather"] = {
-                "markets": len(markets), "settled_new": settled,
-                "ts": time.time(),
-            }
-            _state["errors"].pop("kalshi_weather", None)
-        except Exception as exc:
-            _state["errors"]["kalshi_weather"] = str(exc)
-        await asyncio.sleep(180.0)
+        await asyncio.sleep(3.0)
 
 
 async def poll_bot_running_loop():
@@ -1608,6 +1626,20 @@ async def poll_bot_running_loop():
             except ValueError:
                 asset_running[asset] = False
         running = any(asset_running.values())
+        # The six-product coordinator uses systemd template units instead of
+        # the legacy bot.pid files. Include those units so /api/state and the
+        # top bar reflect the same mode as /api/products.
+        try:
+            live_units = [f"polyhustle-live@{p}.service" for p in ("btc5m_a_v2", "eth5m", "btc15m_le", "sol5m", "xrp5m", "bnb5m")]
+            live_running = any(subprocess.run(["systemctl", "is-active", "--quiet", u], timeout=2).returncode == 0 for u in live_units)
+            paper_units = ["polyhustle-hft-paper.service", "polyhustle-product-btc5m-a.service", "polyhustle-product-eth5m.service", "polyhustle-product-btc15m-le.service", "polyhustle-product-sol5m.service", "polyhustle-product-xrp5m.service", "polyhustle-product-bnb5m.service"]
+            paper_running = any(subprocess.run(["systemctl", "is-active", "--quiet", u], timeout=2).returncode == 0 for u in paper_units)
+        except Exception:
+            live_running = paper_running = False
+        if live_running:
+            asset_running["BTC"] = asset_running["BTC"] or any(subprocess.run(["systemctl", "is-active", "--quiet", u], timeout=2).returncode == 0 for u in ("polyhustle-live@btc5m_a_v2.service", "polyhustle-live@btc15m_le.service"))
+            asset_running["ETH"] = asset_running["ETH"] or subprocess.run(["systemctl", "is-active", "--quiet", "polyhustle-live@eth5m.service"], timeout=2).returncode == 0
+            running = True
         if pid_path.exists():
             try:
                 pid = int(pid_path.read_text().strip())
@@ -1620,8 +1652,12 @@ async def poll_bot_running_loop():
                 mode = mode_path.read_text().strip() or "unknown"
             except Exception:
                 pass
-        if not running:
+        if live_running:
+            mode = "live"
+        elif not running and not paper_running:
             mode = "stopped"
+        elif paper_running and mode in {"unknown", "stopped"}:
+            mode = "paper"
         _state["bot_running"] = running
         _state["bot_assets"] = asset_running
         _state["bot_mode"] = mode
@@ -1654,6 +1690,227 @@ app.add_middleware(
 )
 
 
+def _live_readiness() -> dict[str, Any]:
+    """Return secret-free readiness for the multi-product Live gate."""
+    try:
+        from bot.live_executor import RelayerRedeemer, preflight
+        env = _control_env_values()
+        report = preflight(cfg, env=env).as_dict()
+        report["redeem"] = RelayerRedeemer(env=env).preflight()
+        builder_ready = all(str(env.get(k) or "").strip() for k in ("BUILDER_API_KEY", "BUILDER_SECRET", "BUILDER_PASSPHRASE"))
+        report.setdefault("checks", {})["builder_credentials"] = builder_ready
+        if not builder_ready:
+            report.setdefault("missing", []).append("BUILDER_API_KEY/BUILDER_SECRET/BUILDER_PASSPHRASE")
+        report["paper_workers_unchanged"] = True
+        report["live_workers_started"] = False
+        return report
+    except Exception as exc:
+        return {"ok": False, "paper_only": True, "live_enabled": False,
+                "execution_enabled": False, "checks": {},
+                "missing": ["live_executor_preflight"],
+                "warnings": [f"预检模块不可用: {str(exc)[:200]}"],
+                "paper_workers_unchanged": True, "live_workers_started": False}
+
+
+@app.get("/api/multiproduct/config")
+def multiproduct_config_get() -> dict[str, Any]:
+    from product_runtime import load_product_config, PRODUCTS
+    cfg_data = load_product_config()
+    by_id = cfg_data.get("products", {})
+    readiness = _live_readiness()
+    return {
+        "ok": True,
+        "paper_only": bool(readiness.get("paper_only", True)),
+        "live_locked": not bool(readiness.get("ok")),
+        "config_locked": False,
+        "execution_locked": not bool(readiness.get("ok")),
+        "live_preflight": readiness,
+        "products": [dict({"product_id": p["product_id"], "label": p["label"], "asset": p["asset"]}, **by_id.get(p["product_id"], {})) for p in PRODUCTS],
+        "updated_at": cfg_data.get("updated_at"),
+    }
+
+
+@app.put("/api/multiproduct/config")
+async def multiproduct_config_put(request: Request) -> dict[str, Any]:
+    # Configuration changes are operator-only. This endpoint never writes a
+    # wallet secret, starts a worker, signs an order, or submits a transaction.
+    _require_operator(request)
+    from product_runtime import load_product_config, save_product_config, PRODUCTS
+    body = await request.json()
+    current = load_product_config().get("products", {})
+    incoming = body.get("products", body) if isinstance(body, dict) else {}
+    if isinstance(incoming, list):
+        incoming = {str(item.get("product_id")): item for item in incoming if isinstance(item, dict) and item.get("product_id")}
+    if not isinstance(incoming, dict):
+        raise HTTPException(status_code=400, detail="products 必须是数组或对象")
+    allowed = {p["product_id"] for p in PRODUCTS}
+    for product_id, values in incoming.items():
+        if product_id not in allowed or not isinstance(values, dict):
+            continue
+        target = current.setdefault(product_id, {})
+        if "paper_enabled" in values:
+            target["paper_enabled"] = bool(values["paper_enabled"])
+        # Persist the per-product Live intent so the UI can be configured.
+        # Actual execution remains independently fail-closed in the Live
+        # worker and cannot be enabled by this config endpoint alone.
+        if "live_enabled" in values:
+            target["live_enabled"] = bool(values["live_enabled"])
+        for key, low, high in (("order_amount_usd", 1.0, 10000.0), ("daily_loss_fraction", 0.001, 1.0), ("daily_profit_fraction", 0.0, 1.0), ("capital_base_usd", 1.0, 1000000000.0)):
+            if key in values:
+                try:
+                    target[key] = max(low, min(high, float(values[key])))
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail=f"{product_id}.{key} 数值无效")
+    saved = save_product_config(current)
+    by_id = saved.get("products", {})
+    readiness = _live_readiness()
+    return {"ok": True, "paper_only": bool(readiness.get("paper_only", True)),
+            "live_locked": not bool(readiness.get("ok")),
+            "config_locked": False,
+            "execution_locked": not bool(readiness.get("ok")),
+            "live_preflight": readiness,
+            "products": [dict({"product_id": p["product_id"], "label": p["label"], "asset": p["asset"]}, **by_id.get(p["product_id"], {})) for p in PRODUCTS],
+            "updated_at": saved.get("updated_at"), "restart_required": True,
+            "execution_started": False}
+
+
+def _multiproduct_live_preflight() -> dict[str, Any]:
+    """Return a read-only, balance-aware allocation for future multi-product Live.
+
+    This endpoint is intentionally independent from the existing single-bot
+    live controls. It never signs, submits, or enables an order executor.
+    """
+    from live_allocator import preflight
+    balance = _state.get("balance_pusd")
+    position_value = _state.get("value_usd")
+    open_order_notional = 0.0
+    try:
+        if DB_PATH.exists():
+            with closing(db()) as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(COALESCE(size,0)*COALESCE(price,0)),0) "
+                    "FROM orders WHERE dry_run=0 AND LOWER(COALESCE(status,'')) "
+                    "IN ('submitted','open','partial','partially_filled','pending')"
+                ).fetchone()
+                open_order_notional = float(row[0] or 0.0) if row else 0.0
+    except Exception:
+        open_order_notional = 0.0
+    env = _control_env_values()
+    paper_only = str(env.get("PAPER_ONLY", "true")).strip().lower() in {"1", "true", "yes", "on"}
+    live_enabled = str(env.get("LIVE_TRADING_ENABLED", "false")).strip().lower() in {"1", "true", "yes", "on"}
+    asks: dict[str, float] = {}
+    try:
+        from product_runtime import snapshot as _product_snapshot
+        product_snapshot = _product_snapshot() or {}
+        for row in product_snapshot.get("products", []):
+            product_id = str(row.get("product_id") or "")
+            if product_id not in {"btc5m_a_v2", "eth5m", "sol5m"}:
+                continue
+            market = row.get("market_windows") or {}
+            today = market.get("today") if isinstance(market, dict) else {}
+            candidates = []
+            if isinstance(today, dict):
+                for key in ("up_ask", "down_ask"):
+                    try:
+                        price = float(today.get(key))
+                        if 0.0 < price <= 1.0:
+                            candidates.append(price)
+                    except (TypeError, ValueError):
+                        pass
+            if candidates:
+                # Use the higher side as the conservative quote for sizing.
+                asks[product_id] = max(candidates)
+    except Exception:
+        asks = {}
+    result = preflight(
+        balance_usd=balance,
+        position_value_usd=position_value,
+        open_order_notional_usd=open_order_notional,
+        paper_only=paper_only,
+        live_trading_enabled=live_enabled,
+        asks=asks,
+    )
+    result["market_quotes"] = asks
+    result["wallet"] = {"username": str(os.environ.get("POLYMARKET_USERNAME") or "").strip() or None, "balance_pusd": balance}
+    result["generated_at"] = time.time()
+    return result
+
+
+@app.get("/api/multiproduct/live-allocation")
+def multiproduct_live_allocation() -> dict[str, Any]:
+    return _multiproduct_live_preflight()
+
+
+@app.get("/api/multiproduct/live-chain")
+def multiproduct_live_chain() -> dict[str, Any]:
+    """Expose the six-product signing/settlement/redemption chain status.
+
+    This is a read-only diagnostic. It never starts workers or submits orders.
+    """
+    readiness = _live_readiness()
+    checks = readiness.get("checks") or {}
+    redeem = readiness.get("redeem") or {}
+    env = _control_env_values()
+    builder_credentials = all(str(env.get(k) or "").strip() for k in ("BUILDER_API_KEY", "BUILDER_SECRET", "BUILDER_PASSPHRASE"))
+    # The adapter is code-backed and performs EIP-712 Deposit Wallet signing.
+    # This diagnostic only checks that the implementation is importable. It
+    # never signs or submits a transaction from the dashboard request.
+    try:
+        from bot.live_executor import WalletEnvelopeAdapter
+        signed_envelope_adapter = callable(getattr(WalletEnvelopeAdapter, "build_wallet_redeem_envelope", None))
+    except Exception:
+        signed_envelope_adapter = False
+    return {
+        "ok": bool(readiness.get("ok")),
+        "execution_started": False,
+        "signing": {
+            "clob_credentials": all(bool(checks.get(f"credential_{k.lower()}")) for k in ("CLOB_API_KEY", "CLOB_API_SECRET", "CLOB_API_PASSPHRASE")),
+            "private_key_present": bool(checks.get("credential_private_key")),
+            "independent_live_worker": True,
+            "isolated_ledger_pattern": "live_<product_id>.db",
+        },
+        "settlement": {
+            "gamma_resolution_reader": True,
+            "positions_reader": True,
+            "paper_workers_unchanged": True,
+        },
+        "redemption": {
+            "relayer_credentials": bool(redeem.get("api_key_present") and redeem.get("api_key_address")),
+            "builder_credentials": builder_credentials,
+            "signed_envelope_adapter": signed_envelope_adapter,
+            "builder_signed_envelope": bool(builder_credentials and signed_envelope_adapter),
+            "calldata_builder": bool(redeem.get("ctf_address")),
+            "submit_enabled": bool(redeem.get("submit_enabled")),
+            "ready": bool(redeem.get("ready") and builder_credentials and signed_envelope_adapter and redeem.get("submit_enabled")),
+            "reason": "需要 Builder 签名封装适配器，并显式开启 RELAYER_REDEEM_ENABLED/REDEEM_APPROVED" if not (redeem.get("ready") and builder_credentials and signed_envelope_adapter and redeem.get("submit_enabled")) else "ready",
+        },
+        "missing": list(readiness.get("missing") or []),
+        "warnings": list(readiness.get("warnings") or []),
+    }
+
+
+@app.get("/api/multiproduct/live-preflight")
+def multiproduct_live_preflight() -> dict[str, Any]:
+    return _multiproduct_live_preflight()
+
+
+@app.websocket("/api/ws/state")
+async def state_websocket(websocket: WebSocket):
+    """Push the same state payload used by REST polling."""
+    await websocket.accept()
+    try:
+        while True:
+            await websocket.send_json(await asyncio.to_thread(state))
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
 @app.middleware("http")
 async def ensure_utf8_json(request: Request, call_next):
     """Make the dashboard API's UTF-8 contract explicit for older proxies."""
@@ -1676,9 +1933,11 @@ async def _startup():
     asyncio.create_task(poll_balance_loop())
     asyncio.create_task(poll_weather_loop())
     asyncio.create_task(poll_sports_loop())
-    asyncio.create_task(poll_kalshi_weather_loop())
     asyncio.create_task(poll_bot_running_loop())
     asyncio.create_task(poll_resolution_loop())
+    # Warm the funding cache in the background so the modal can render the
+    # latest allow-listed history immediately over WebSocket.
+    _start_funding_refresh()
 
 
 @app.get("/api/health")
@@ -1783,6 +2042,13 @@ def live_status():
     return {"ok": True, **_live_process_status(), "ts": time.time()}
 
 
+@app.get("/api/live/preflight")
+def live_preflight():
+    """Read-only six-product Live readiness report."""
+    report = _live_readiness()
+    report["ts"] = time.time()
+    return report
+
 @app.get("/api/live/services")
 def live_services():
     """Return per-service live capability and current mode.
@@ -1813,322 +2079,63 @@ def live_service_stop(asset: str, request: Request):
 
 @app.post("/api/live/start")
 def live_start(request: Request):
-    """Run the repository's guarded live launcher after token validation."""
+    """Atomically switch the six-product deployment to the configured Live set."""
     _require_operator(request)
     with _live_control_lock:
-        current = _live_process_status()
-        if current["running"]:
-            raise HTTPException(status_code=409, detail="机器人已经在运行，请勿重复开启实盘")
-        if _is_polyauto_instance() and not _service_status_snapshot()["BTC"]["live_enabled"]:
-            raise HTTPException(status_code=403, detail="polyauto BTC 实盘开关未启用；请先单独开启 BTC")
-        launcher = "run_live_polyauto.sh" if _is_polyauto_instance() else "run_live.sh"
+        if _is_polyauto_instance():
+            # Keep the older isolated polyauto launcher unchanged.
+            launcher = "run_live_polyauto.sh"
+            result = subprocess.run(["/usr/bin/env", "bash", str(ROOT / "scripts" / launcher)], cwd=ROOT, text=True, capture_output=True, timeout=180, check=False)
+            diagnostic = _process_output(result)
+            if result.returncode != 0:
+                raise HTTPException(status_code=502, detail=("实盘未启动；预检/启动失败。" + (f" {diagnostic}" if diagnostic else ""))[:3500])
+            return {"ok": True, **_live_process_status(), "diagnostic": diagnostic, "ts": time.time()}
+        command = [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "switch_multiproduct_mode.py"), "start"]
         try:
-            result = subprocess.run(
-                ["/usr/bin/env", "bash", str(ROOT / "scripts" / launcher)],
-                cwd=ROOT,
-                text=True,
-                capture_output=True,
-                timeout=180,
-                check=False,
-            )
+            result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=240, check=False)
         except subprocess.TimeoutExpired:
-            raise HTTPException(status_code=504, detail="实盘预检或启动超时，请查看 logs/ 日志")
+            raise HTTPException(status_code=504, detail="多产品实盘切换超时，请查看日志")
         diagnostic = _process_output(result)
         if result.returncode != 0:
-            raise HTTPException(
-                status_code=502,
-                detail=("实盘未启动；预检/启动失败。" + (f" {diagnostic}" if diagnostic else ""))[:3500],
-            )
-        return {"ok": True, **_live_process_status(), "diagnostic": diagnostic, "ts": time.time()}
+            try:
+                detail = json.loads((result.stdout or "").strip().splitlines()[-1])
+            except Exception:
+                detail = diagnostic or "多产品实盘切换失败"
+            raise HTTPException(status_code=502, detail=detail)
+        return {"ok": True, **_live_process_status(), "multiproduct": json.loads((result.stdout or "{}").strip().splitlines()[-1]), "ts": time.time()}
 
 
 @app.post("/api/live/stop")
 def live_stop(request: Request):
-    """Stop workers only; this never submits a sell or otherwise liquidates."""
+    """Stop Live workers and restore Paper workers without liquidating positions."""
     _require_operator(request)
     with _live_control_lock:
-        stopper = "stop_live_asset.sh" if _is_polyauto_instance() else "stop_live.sh"
-        command = ["/usr/bin/env", "bash", str(ROOT / "scripts" / stopper)]
         if _is_polyauto_instance():
-            command.append("ALL")
+            command = ["/usr/bin/env", "bash", str(ROOT / "scripts" / "stop_live_asset.sh"), "ALL"]
+        else:
+            command = [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "switch_multiproduct_mode.py"), "stop"]
         try:
-            result = subprocess.run(
-                command,
-                cwd=ROOT,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
+            result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=120, check=False)
         except subprocess.TimeoutExpired:
             raise HTTPException(status_code=504, detail="停止实盘超时，请检查进程")
         diagnostic = _process_output(result)
         if result.returncode != 0:
             raise HTTPException(status_code=502, detail=("停止实盘失败。" + (f" {diagnostic}" if diagnostic else ""))[:3500])
-        return {
-            "ok": True,
-            **_live_process_status(),
-            "diagnostic": diagnostic,
-            "note": "已停止机器人循环；现有 Polymarket 持仓不会自动卖出。",
-            "ts": time.time(),
-        }
+        return {"ok": True, **_live_process_status(), "diagnostic": diagnostic, "note": "已停止实盘并恢复 Paper worker，现有 Polymarket 持仓不会自动卖出。", "ts": time.time()}
 
 
-@app.get("/api/settings/llm")
-def llm_settings_get():
-    """Return non-secret model relay settings for the system settings page."""
-    return _llm_settings_response()
+@app.get("/api/settings/polymarket")
+def polymarket_settings_get():
+    """Return wallet metadata and masked Polymarket credential status."""
+    return _polymarket_settings_response()
 
 
-@app.put("/api/settings/llm")
-def llm_settings_put(payload: LlmSettingsPayload):
-    """Persist model relay settings without ever echoing an API key.
-
-    The trading workers load .env at process start, therefore callers should
-    restart the dashboard/bot services after saving.  Saving this page alone
-    never enables live trading.
-    """
-    _write_llm_env(payload)
-    return {"ok": True, **_llm_settings_response(), "saved_at": time.time()}
-
-
-@app.get("/api/llm/usage")
-def llm_usage():
-    """Return aggregate token usage for the configured model slots."""
-    settings = _llm_settings_response()
-    usage = _llm_usage_snapshot()
-    configured = {
-        "primary": settings.get("primary", {}).get("model", ""),
-        "secondary": settings.get("secondary", {}).get("model", ""),
-    }
-    return {"ok": True, "configured": configured, **usage}
-
-
-def _llm_url(value: str, suffix: str = "") -> str:
-    """Validate and normalize an OpenAI-compatible endpoint URL."""
-    base = (value or "").strip().rstrip("/")
-    parsed = urlparse(base)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise HTTPException(status_code=400, detail="Base URL 必须是 http(s) 地址")
-    # Users commonly paste the host root or a complete endpoint. Normalize to
-    # the OpenAI-compatible /v1 base used by Mix and avoid duplicate paths.
-    path = parsed.path.rstrip("/")
-    for tail in ("/chat/completions", "/models"):
-        if path.endswith(tail):
-            path = path[: -len(tail)]
-            break
-    if not path:
-        path = "/v1"
-    base = f"{parsed.scheme}://{parsed.netloc}{path}"
-    return base + suffix
-
-
-def _safe_error(exc: Exception, *sensitive_values: str) -> str:
-    """Return a short error with saved and transient API-key text removed."""
-    msg = str(exc).replace("\n", " ")[:300]
-    saved = _read_llm_env()
-    keys = [
-        saved.get("LLM_API_KEY", ""),
-        saved.get("LLM_PRIMARY_API_KEY", ""),
-        saved.get("LLM_SECONDARY_API_KEY", ""),
-        *sensitive_values,
-    ]
-    for key in keys:
-        if key:
-            msg = msg.replace(key, "[已隐藏]")
-    return msg
-
-
-def _raise_provider_error(response: requests.Response) -> None:
-    """Raise an actionable, key-redacted error for non-2xx provider replies."""
-    if response.ok:
-        return
-    detail = (response.text or "").replace("\n", " ").strip()[:300]
-    if detail:
-        raise RuntimeError(f"上游 HTTP {response.status_code}: {detail}")
-    response.raise_for_status()
-
-
-def _model_aliases(provider: str, model: str) -> list[str]:
-    """Return safe compatibility aliases for providers with moving model IDs."""
-    value = (model or "").strip()
-    low = value.lower()
-    aliases = [value] if value else []
-    # Several OpenAI-compatible Grok gateways never expose the speculative
-    # ``grok-4.6`` id.  Prefer currently published aliases while retaining the
-    # user supplied id as the first attempt.
-    if "grok" in low:
-        # Gateways frequently expose a moving subset of xAI model ids.  The
-        # user-facing ``grok-4.6`` label is not a stable API id, and some
-        # distributors return a 503 ``no available channel`` instead of a
-        # useful 404.  Probe the requested id first, then try conservative
-        # published aliases before consulting /models.
-        aliases = ["grok-4.5", value] if value else ["grok-4.5"]
-        aliases.extend([
-            "grok-4-1-fast-reasoning",
-            "grok-4-1-fast-non-reasoning",
-            "grok-4-0709",
-            "grok-4",
-            "grok-3-latest",
-            "grok-3",
-            "grok-3-mini",
-        ])
-    return list(dict.fromkeys(aliases))
-
-
-def _available_model_ids(base: str, key: str, timeout: float) -> list[str]:
-    try:
-        response = requests.get(
-            _llm_url(base, "/models"),
-            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-            timeout=timeout,
-        )
-        _raise_provider_error(response)
-        data = response.json()
-        raw = data.get("data", []) if isinstance(data, dict) else []
-        return [str(item.get("id")) for item in raw if isinstance(item, dict) and item.get("id")]
-    except Exception:
-        return []
-
-
-@app.post("/api/settings/llm/probe")
-def llm_settings_probe(payload: LlmProbePayload):
-    """Probe an OpenAI-compatible /models endpoint without persisting secrets."""
-    base = _llm_url(payload.base_url)
-    supplied_key = (payload.api_key or "").strip()
-    saved = _read_llm_env()
-    slot_key = "LLM_SECONDARY_API_KEY" if payload.slot == "secondary" else "LLM_PRIMARY_API_KEY"
-    key = supplied_key if supplied_key and supplied_key != LLM_SECRET_MASK else (saved.get(slot_key, "") or saved.get("LLM_API_KEY", ""))
-    if not key:
-        raise HTTPException(status_code=400, detail="请先填写 API Key，或先保存已配置的密钥")
-    try:
-        response = requests.get(
-            _llm_url(base, "/models"),
-            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-            timeout=payload.timeout_sec,
-        )
-        _raise_provider_error(response)
-        data = response.json()
-        raw = data.get("data", []) if isinstance(data, dict) else []
-        models = []
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict) and item.get("id"):
-                    models.append(str(item["id"]))
-                elif isinstance(item, str):
-                    models.append(item)
-        models = list(dict.fromkeys(models))[:500]
-        _llm_runtime.update(last_probe_ts=time.time(), last_probe_count=len(models))
-        return {"ok": True, "models": models, "effective_base_url": base}
-    except Exception as exc:
-        _llm_runtime.update(last_probe_ts=time.time(), last_probe_count=0)
-        raise HTTPException(status_code=502, detail=f"模型列表获取失败：{_safe_error(exc, key)}")
-
-
-@app.post("/api/settings/llm/test")
-def llm_settings_test(payload: LlmTestPayload):
-    """Send one read-only chat request to verify connectivity.
-
-    This endpoint is intentionally disconnected from order code: it only
-    performs a provider health check and never changes strategy or trading
-    mode. A supplied key is transient; an empty/masked key uses the saved key.
-    """
-    saved = _read_llm_env()
-    slot_prefix = "LLM_SECONDARY_" if payload.slot == "secondary" else "LLM_PRIMARY_"
-    base = _llm_url(payload.base_url or saved.get(slot_prefix + "BASE_URL", "") or saved.get("LLM_BASE_URL", ""))
-    model = (payload.model or saved.get(slot_prefix + "MODEL", "") or saved.get("LLM_MODEL", "")).strip()
-    supplied_key = (payload.api_key or "").strip()
-    slot_key = "LLM_SECONDARY_API_KEY" if payload.slot == "secondary" else "LLM_PRIMARY_API_KEY"
-    key = supplied_key if supplied_key and supplied_key != LLM_SECRET_MASK else (saved.get(slot_key, "") or saved.get("LLM_API_KEY", ""))
-    if not key:
-        raise HTTPException(status_code=400, detail="请先填写 API Key")
-    if not model:
-        raise HTTPException(status_code=400, detail="请先填写模型名称")
-    aliases = _model_aliases(saved.get("LLM_PROVIDER", ""), model)
-    if "grok" in model.lower():
-        available_hint = _available_model_ids(base, key, payload.timeout_sec)
-        aliases.extend(item for item in available_hint if "grok" in item.lower())
-        aliases = list(dict.fromkeys(aliases))
-    body = {
-        "messages": [
-            {"role": "system", "content": "You are a read-only connectivity tester. Do not trade or call tools."},
-            {"role": "user", "content": payload.prompt},
-        ],
-        "temperature": 0,
-        "max_tokens": 64,
-    }
-    started = time.monotonic()
-    try:
-        last_exc: Exception | None = None
-        for candidate in aliases:
-            body["model"] = candidate
-            try:
-                response = requests.post(
-                    _llm_url(base, "/chat/completions"),
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    json=body,
-                    timeout=payload.timeout_sec,
-                )
-                _raise_provider_error(response)
-                data = response.json()
-                choices = data.get("choices") if isinstance(data, dict) else None
-                if not isinstance(choices, list) or not choices:
-                    raise ValueError("响应缺少 choices")
-                _record_llm_usage(candidate, data.get("usage"), ok=True)
-                elapsed_ms = round((time.monotonic() - started) * 1000)
-                _llm_runtime.update(last_test_ts=time.time(), last_test_ok=True, last_test_error=None)
-                return {"ok": True, "model": candidate, "requested_model": model, "latency_ms": elapsed_ms}
-            except Exception as exc:
-                last_exc = exc
-                if "model_not_found" not in str(exc).lower() and "no available channel" not in str(exc).lower():
-                    break
-        available = _available_model_ids(base, key, payload.timeout_sec)
-        # Some gateways expose a valid Grok id only through /models.  Retry
-        # those ids automatically after an unavailable-model response.
-        dynamic = [item for item in available if "grok" in item.lower()]
-        for candidate in dynamic:
-            if candidate in aliases:
-                continue
-            body["model"] = candidate
-            try:
-                response = requests.post(
-                    _llm_url(base, "/chat/completions"),
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    json=body,
-                    timeout=payload.timeout_sec,
-                )
-                _raise_provider_error(response)
-                data = response.json()
-                choices = data.get("choices") if isinstance(data, dict) else None
-                if not isinstance(choices, list) or not choices:
-                    raise ValueError("响应缺少 choices")
-                _record_llm_usage(candidate, data.get("usage"), ok=True)
-                elapsed_ms = round((time.monotonic() - started) * 1000)
-                _llm_runtime.update(last_test_ts=time.time(), last_test_ok=True, last_test_error=None)
-                return {"ok": True, "model": candidate, "requested_model": model, "latency_ms": elapsed_ms}
-            except Exception as exc:
-                last_exc = exc
-                if "model_not_found" not in str(exc).lower() and "no available channel" not in str(exc).lower():
-                    break
-        if available and last_exc is not None:
-            raise RuntimeError(f"模型 {model} 不可用；当前接口可用模型：{', '.join(available[:20])}") from last_exc
-        if last_exc is not None:
-            text = str(last_exc)
-            lowered = text.lower()
-            if "model_not_found" in lowered or "no available channel" in lowered:
-                raise RuntimeError(
-                    f"模型 {model} 在当前上游没有可用通道。请点击‘拉取模型’并选择返回列表中的 Grok 模型；"
-                    "grok-4.6 不是稳定的 API 模型 ID。"
-                ) from last_exc
-            raise last_exc
-        raise RuntimeError("model test not executed")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        message = _safe_error(exc, key)
-        _record_llm_usage(model, None, ok=False, error=message)
-        _llm_runtime.update(last_test_ts=time.time(), last_test_ok=False, last_test_error=message)
-        raise HTTPException(status_code=502, detail=f"连接测试失败：{message}")
+@app.put("/api/settings/polymarket")
+def polymarket_settings_put(request: Request, payload: PolymarketSettingsPayload):
+    """Persist Polymarket settings without returning any secret material."""
+    _require_operator(request)
+    _write_polymarket_env(payload)
+    return {"ok": True, **_polymarket_settings_response(), "saved_at": time.time()}
 
 
 OPENCLAW_PERMISSION_POLICY: dict[str, dict[str, Any]] = {
@@ -2157,194 +2164,237 @@ def openclaw_policy():
     }
 
 
-class LlmConsensusPayload(BaseModel):
-    primary: str = Field(default="", max_length=64)
-    secondary: str = Field(default="", max_length=64)
-    lead_id: Optional[str] = Field(default=None, max_length=256)
-
-
-class LlmAdvisorPayload(BaseModel):
-    """Read-only dual-model advisor request; it never creates an order."""
-    prompt: str = Field(..., min_length=1, max_length=4000)
-    lead_id: Optional[str] = Field(default=None, max_length=256)
-
-
-def _llm_advisor_call(slot: str, prompt: str) -> dict[str, Any]:
-    values = _read_llm_env()
-    prefix = "LLM_SECONDARY_" if slot == "secondary" else "LLM_PRIMARY_"
-    model = values.get(prefix + "MODEL", "") or values.get("LLM_MODEL", "")
-    base = values.get(prefix + "BASE_URL", "") or values.get("LLM_BASE_URL", "")
-    key = values.get(prefix + "API_KEY", "") or values.get("LLM_API_KEY", "")
-    enabled = values.get(prefix + "ENABLED", "0").lower() in ("1", "true", "yes", "on")
-    if not enabled or not model or not base or not key:
-        return {"slot": slot, "enabled": False, "model": model, "text": None, "error": "模型未启用或配置不完整"}
-    timeout = float(values.get(prefix + "TIMEOUT_SEC", "30") or 30)
-    configured_tokens = int(float(values.get(prefix + "MAX_TOKENS", "512") or 512))
-    # The Grok distributor may return an empty body for long reasoning
-    # budgets. Keep the reviewer call short; it only needs a compact verdict.
-    max_tokens = min(configured_tokens, 128) if "grok" in model.lower() else configured_tokens
-    body = {"model": model, "messages": [{"role": "system", "content": "You are a read-only quantitative advisor. Return analysis only. Never call tools, trade, transfer funds, or alter wallet settings."}, {"role": "user", "content": prompt}], "temperature": float(values.get(prefix + "TEMPERATURE", "0.2") or 0.2), "max_tokens": max_tokens}
-    last: Exception | None = None
-    aliases = _model_aliases(values.get(prefix + "PROVIDER", ""), model)
-    # The configured Grok label is a UI alias. Resolve the provider's actual
-    # published Grok ids as well, otherwise a gateway may return an empty or
-    # non-JSON response for the stale alias and the reviewer stays unused.
-    if "grok" in model.lower():
-        aliases.extend(item for item in _available_model_ids(base, key, timeout) if "grok" in item.lower())
-        aliases = list(dict.fromkeys(aliases))
-    for candidate in aliases:
-        body["model"] = candidate
-        try:
-            response = requests.post(_llm_url(base, "/chat/completions"), headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, json=body, timeout=timeout)
-            _raise_provider_error(response)
-            data = response.json()
-            choices = data.get("choices") if isinstance(data, dict) else None
-            text = choices[0].get("message", {}).get("content", "") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else ""
-            if not text:
-                raise ValueError("响应缺少模型文本")
-            _record_llm_usage(candidate, data.get("usage"), ok=True)
-            return {"slot": slot, "enabled": True, "model": candidate, "text": str(text)[:8000], "error": None}
-        except Exception as exc:
-            last = exc
-            if "grok" in model.lower():
-                # Retry the provider with its stable published id and a tiny
-                # plain-text request. Some distributor channels reject the
-                # richer reasoning payload with an empty response even though
-                # the same key/model is healthy for a compact review.
-                try:
-                    retry = requests.post(
-                        _llm_url(base, "/chat/completions"),
-                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                        json={"model": "grok-4.5", "messages": [{"role": "user", "content": prompt[:800]}], "temperature": 0, "max_tokens": 32},
-                        timeout=timeout,
-                    )
-                    _raise_provider_error(retry)
-                    retry_data = retry.json()
-                    retry_choices = retry_data.get("choices") if isinstance(retry_data, dict) else None
-                    retry_text = retry_choices[0].get("message", {}).get("content", "") if isinstance(retry_choices, list) and retry_choices and isinstance(retry_choices[0], dict) else ""
-                    if retry_text:
-                        _record_llm_usage("grok-4.5", retry_data.get("usage"), ok=True)
-                        return {"slot": slot, "enabled": True, "model": "grok-4.5", "text": str(retry_text)[:8000], "error": None}
-                except Exception as retry_exc:
-                    last = retry_exc
-            # Try the remaining compatibility/dynamic ids for Grok. Some
-            # distributors signal an unavailable model with an empty body,
-            # which previously stopped the loop before the fallback ids.
-            if "grok" not in model.lower() and "model_not_found" not in str(exc).lower() and "no available channel" not in str(exc).lower():
-                break
-    message = _safe_error(last or RuntimeError("模型调用失败"), key)
-    _record_llm_usage(model, None, ok=False, error=message)
-    return {"slot": slot, "enabled": True, "model": model, "text": None, "error": message}
-
-
-@app.post("/api/llm/advisor")
-def llm_advisor(payload: LlmAdvisorPayload):
-    """Run the configured advisors for analysis only; deterministic risk still gates orders."""
-    primary = _llm_advisor_call("primary", payload.prompt)
-    secondary = _llm_advisor_call("secondary", payload.prompt)
-    return {"ok": True, "lead_id": payload.lead_id, "primary": primary, "secondary": secondary, "decision": "HOLD", "trading_allowed": False, "requires_risk": True}
-
-
-@app.post("/api/openclaw/consensus")
-@app.post("/api/llm/consensus")
-def llm_consensus(payload: LlmConsensusPayload):
-    """Combine two model suggestions without calling tools or placing orders."""
-    def normalize(value: str) -> str:
-        return re.sub(r"[^A-Z]", "", value.upper())
-    primary = normalize(payload.primary)
-    secondary = normalize(payload.secondary)
-    allowed = {"BUY", "SELL", "HOLD"}
-    if primary in allowed and primary == secondary:
-        decision, reason = primary, "主模型与复核模型一致"
-    else:
-        decision, reason = "HOLD", "模型意见不一致或无效，等待风控/人工确认"
-    return {"ok": True, "decision": decision, "reason": reason, "lead_id": payload.lead_id, "trading_allowed": False, "requires_risk": True}
-
-
 def _risk_state(pnl: dict) -> str:
-    """Approximate the bot's risk-gate state for UI display."""
-    if _state.get("bot_mode") != "live":
-        # Match the worker gate: paper capital + paper open exposure.
-        equity = float(getattr(cfg, "paper_equity_usd", 100.0)) + _paper_open_stats()[1]
-    else:
+    """Project the worker gate with its lane and bankroll, never wallet/Paper mix."""
+    live = _state.get("bot_mode") == "live"
+    if live:
         balance = _state.get("balance_pusd")
-        value = _state.get("value_usd") or 0.0
-        equity = (balance if balance is not None else 0.0) + value
-    if (
-        _state.get("bot_mode") == "live"
-        and cfg.max_daily_realized_profit_usd > 0
-        and pnl["realized_usd"] >= cfg.max_daily_realized_profit_usd
-    ):
+        equity = (float(balance) if balance is not None else 0.0) + float(_state.get("value_usd") or 0.0)
+    else:
+        equity = float(cfg.paper_equity_usd)
+    if live and cfg.max_daily_realized_profit_usd > 0 and pnl["realized_usd"] >= cfg.max_daily_realized_profit_usd:
         return "PROFIT_TAKE"
-    if (
-        cfg.max_daily_loss_fraction > 0
-        and pnl["realized_usd"] <= -(equity * cfg.max_daily_loss_fraction)
-    ):
+    if cfg.max_daily_loss_fraction > 0 and pnl["realized_usd"] <= -(equity * cfg.max_daily_loss_fraction):
         return "LOSS_CAP"
-    # consecutive-loss kill detection
-    with db() as c:
-        rows = c.execute(
-            "SELECT o.token_id, r.winning_token FROM orders o "
-            "JOIN resolutions r ON r.condition_id=o.condition_id "
-            "LEFT JOIN ("
-            "  SELECT condition_id, token_id, dry_run, SUM(size) AS exit_size "
-            "  FROM orders "
-            "  WHERE status IN ('exit_filled','exit_matched','exit_partial') "
-            "  GROUP BY condition_id, token_id, dry_run"
-            ") x ON x.condition_id=o.condition_id AND x.token_id=o.token_id "
-            "AND x.dry_run=o.dry_run "
-            "WHERE o.status IN ('filled','matched') AND o.side IN ('UP','DOWN') AND o.dry_run=0 "
-            "AND COALESCE(x.exit_size, 0) < (o.size - 0.02) "
-            "ORDER BY r.resolved_ts DESC LIMIT 10"
-        ).fetchall()
-    streak = 0
-    for token, winner in rows:
-        if token == winner:
-            break
-        streak += 1
+    streak = consecutive_losses(not live)
     if cfg.consecutive_loss_kill > 0 and streak >= cfg.consecutive_loss_kill:
         return f"LOSS_STREAK({streak})"
     return "OK"
 
-def _risk_snapshot(pnl: dict) -> dict[str, Any]:
-    positions = _filter_active_positions(_state.get("positions") or [])
+_live_account_cache: dict[str, Any] = {"ts": 0.0, "account": None}
+_cumulative_cache: dict[str, Any] = {"ts": 0.0, "value": None}
+
+
+def _cumulative_performance() -> dict[str, Any]:
+    """Return all-recorded settled performance, separate from today's risk PnL.
+
+    ``accounting_snapshot`` intentionally uses the current Beijing day for risk
+    gating.  The console's cumulative cards need a different, explicit
+    lifetime scope; keeping this calculation separate prevents a quiet day
+    from looking like an empty ledger.
+    """
+    now = time.time()
+    cached = _cumulative_cache.get("value")
+    if cached is not None and now - float(_cumulative_cache.get("ts", 0.0)) < 5.0:
+        return cached
+    result: dict[str, Any] = {}
+    for lane, dry_run in (("paper", True), ("live", False)):
+        # Build the FIFO ledger once per lane. Calling realized_pnl_by_day
+        # five times rescanned the 300MB database and made the first dashboard
+        # frame appear blank for many seconds.
+        _, events, _ = _fifo_ledger(dry_run)
+        realized = sum(float(event.get("pnl") or 0.0) for event in events)
+        wins = sum(1 for event in events if float(event.get("pnl") or 0.0) >= 0)
+        losses = sum(1 for event in events if float(event.get("pnl") or 0.0) < 0)
+        by_asset: dict[str, dict[str, Any]] = {asset: {"realized_usd": 0.0, "wins": 0, "losses": 0} for asset in ("BTC", "ETH", "WEATHER", "SPORTS")}
+        for event in events:
+            asset = str(event.get("asset") or "").upper()
+            if asset not in by_asset:
+                continue
+            pnl = float(event.get("pnl") or 0.0)
+            by_asset[asset]["realized_usd"] += pnl
+            by_asset[asset]["wins" if pnl >= 0 else "losses"] += 1
+        result[lane] = {
+            "realized_usd": realized,
+            "wins": wins,
+            "losses": losses,
+            "by_asset": by_asset,
+        }
+    _cumulative_cache.update(ts=now, value=result)
+    return result
+
+
+def _mode_split_snapshot(pnl: dict, paper_account: Optional[dict] = None) -> dict[str, Any]:
+    """Separate ledgers with one FIFO basis for holdings and performance."""
+    paper = paper_account if paper_account is not None else _paper_account_snapshot()
+    # The live ledger is read-only while this dashboard is in Paper mode, but
+    # rebuilding its FIFO book on every websocket frame scanned the full order
+    # history. Refresh it at most every two seconds; Paper accounting remains
+    # on its one-second worker-aligned cache above.
+    now = time.time()
+    live = _live_account_cache.get("account")
+    if live is None or now - float(_live_account_cache.get("ts", 0.0)) >= 2.0:
+        live = accounting_snapshot(False, now=now)
+        _live_account_cache.update(ts=now, account=live)
+    balance = float(_state.get("balance_pusd") or 0.0)
+    value = float(_state.get("value_usd") or 0.0)
+    result = {}
+    cumulative = _cumulative_performance()
+    for lane, account in (("paper", paper), ("live", live)):
+        summary = account["pnl"]
+        by_asset = {
+            asset: {"realized_usd": 0.0, "wins": 0, "losses": 0, "pending": 0, "open_value_usd": 0.0}
+            for asset in ("BTC", "ETH", "WEATHER", "SPORTS")
+        }
+        by_asset.update(account["by_asset"])
+        result[lane] = {
+            "capital_base_usd": float(cfg.paper_equity_usd) if lane == "paper" else max(balance + value, 1.0),
+            **summary,
+            "open_value_usd": account["open_value_usd"] if lane == "paper" else value,
+            "valuation": "entry_cost" if lane == "paper" else "market",
+            "by_asset": by_asset,
+            "cumulative_realized_usd": cumulative[lane]["realized_usd"],
+            "cumulative_wins": cumulative[lane]["wins"],
+            "cumulative_losses": cumulative[lane]["losses"],
+            "cumulative_by_asset": cumulative[lane]["by_asset"],
+        }
+    return result
+
+_paper_open_cache: dict[str, Any] = {"ts": 0.0, "day": 0.0, "account": None}
+
+
+def _paper_account_snapshot() -> dict:
+    """Share one brief snapshot between Paper count, detail and exposure."""
+    now = time.time()
+    day = local_day_start_ts(now)
+    account = _paper_open_cache.get("account")
+    if account is None or now - float(_paper_open_cache["ts"]) >= 1.0 or _paper_open_cache["day"] != day:
+        account = accounting_snapshot(True, now=now)
+        _paper_open_cache.update(ts=now, day=day, account=account)
+    return account
+
+
+def _paper_positions_snapshot() -> list[dict]:
+    return _paper_account_snapshot()["positions"]
+
+
+def _paper_open_stats(positions: Optional[list[dict]] = None) -> tuple[int, float]:
+    """Outstanding shares after FIFO exits; valuation is remaining entry cost."""
+    rows = positions if positions is not None else _paper_positions_snapshot()
+    return len(rows), round(sum(float(p["notional_usd"]) for p in rows), 4)
+
+
+def _risk_snapshot(pnl: dict, paper_positions: Optional[list[dict]] = None) -> dict[str, Any]:
+    live_positions = _filter_active_positions(_state.get("positions") or [])
     position_value = 0.0
-    for item in positions:
+    for item in live_positions:
         try:
             position_value += float(item.get("size") or 0) * float(item.get("curPrice") or 0)
         except (TypeError, ValueError):
             continue
+    if _state.get("bot_mode") == "live":
+        positions = live_positions
+    else:
+        paper_count, paper_value = _paper_open_stats(paper_positions)
+        positions = [None] * paper_count
+        position_value = paper_value
     # Orders are read from SQLite rather than `_state`: the dashboard keeps
     # recent orders as a response-only query, so relying on `_state.orders`
     # silently reported zero open orders.
     open_order_notional = 0.0
     try:
-        with db() as c:
+        with closing(db()) as c:
             row = c.execute(
                 "SELECT COUNT(*), COALESCE(SUM(COALESCE(size, 0) * COALESCE(price, 0)), 0) FROM orders WHERE LOWER(COALESCE(status, '')) "
-                "IN ('submitted','open','matched','partial','partially_filled','pending')"
+                "IN ('submitted','open','partial','partially_filled','pending') AND dry_run=?",
+                (0 if _state.get("bot_mode") == "live" else 1,),
             ).fetchone()
         open_orders = int(row[0] or 0) if row else 0
         open_order_notional = float(row[1] or 0.0) if row else 0.0
     except Exception:
         open_orders = 0
     balance = _state.get("balance_pusd")
-    equity = (float(balance) if balance is not None else float(getattr(cfg, "paper_equity_usd", 0.0))) + position_value
+    equity = ((float(balance) if balance is not None else 0.0) + position_value
+              if _state.get("bot_mode") == "live"
+              else float(getattr(cfg, "paper_equity_usd", 0.0)))
     exposure_ratio = position_value / equity if equity > 0 else None
     risk_state = _risk_state(pnl)
     return {
         "state": risk_state,
-        "position_count": len(positions) if _state.get("bot_mode") == "live" else (len(positions) or _paper_open_stats()[0]),
-        "position_value_usd": round(position_value, 4) if _state.get("bot_mode") == "live" else round(position_value or _paper_open_stats()[1], 4),
+        "position_count": len(positions),
+        "position_value_usd": round(position_value, 4),
+        "valuation": "market" if _state.get("bot_mode") == "live" else "entry_cost",
+        "capital_base_usd": equity,
         "open_orders": open_orders,
         "open_order_notional_usd": round(open_order_notional, 4),
         "exposure_ratio": round(exposure_ratio, 6) if exposure_ratio is not None else None,
         "circuit_reason": None if risk_state == "OK" else risk_state,
         "daily_realized_usd": pnl.get("realized_usd"),
         "max_daily_loss_fraction": cfg.max_daily_loss_fraction,
-        "max_open_positions": cfg.max_open_positions,
+        # Paper lanes are isolated by asset; expose both the per-asset gate
+        # and the aggregate display capacity so 5/12 is not misread as 5/3.
+        "max_open_positions": cfg.max_open_positions * (4 if _state.get("bot_mode") != "live" else 2),
+        "max_open_positions_per_asset": cfg.max_open_positions,
+        "position_scope": "per_asset",
         "updated_at": time.time(),
     }
+
+
+def _stop_loss_snapshot() -> dict[str, Any]:
+    """Expose the deterministic maybe_reversal_exit guard and last event."""
+    mode = "live" if _state.get("bot_mode") == "live" else "paper"
+    enabled = bool(getattr(cfg, "reversal_exit_enabled", False) or getattr(cfg, "early_reversal_exit_enabled", False))
+    threshold = float(getattr(cfg, "reversal_held_bid_threshold", 0.0) or 0.0)
+    drawdown = float(getattr(cfg, "reversal_held_bid_drawdown", 0.0) or 0.0)
+    trigger = f"持仓盘口 ≤ {threshold:.2f}" if threshold > 0 else f"持仓盘口回撤 ≥ {drawdown * 100:.1f}%"
+    # Disabled early-exit settings must not override the active 90s guard.
+    normal_enabled = bool(getattr(cfg, "reversal_exit_enabled", False))
+    early_enabled = bool(getattr(cfg, "early_reversal_exit_enabled", False))
+    window = max(float(getattr(cfg, "reversal_exit_window_sec", 0.0)) if normal_enabled else 0.0,
+                 float(getattr(cfg, "early_reversal_exit_window_sec", 0.0)) if early_enabled else 0.0)
+    confirmations = max(int(getattr(cfg, "reversal_confirm_checks", 0)) if normal_enabled else 0,
+                        int(getattr(cfg, "early_reversal_confirm_checks", 0)) if early_enabled else 0)
+    result: dict[str, Any] = {}
+    workers = _live_process_status_base()
+    open_paper = remaining_positions(True) if mode == "paper" else []
+    for asset in ("BTC", "ETH"):
+        item: dict[str, Any] = {"enabled": enabled, "mode": mode, "status": "已启用·待触发" if enabled else "未启用", "trigger": trigger, "window_sec": window, "confirmations": confirmations, "last_exit": None}
+        if mode == "paper" and normal_enabled:
+            item.update(coverage="entry_to_expiry", window_sec=None,
+                        legacy_window_sec=window, status="全程保护·待触发")
+        try:
+            dry = 0 if mode == "live" else 1
+            with db() as c:
+                row = c.execute("SELECT ts,status,side,error,price,filled_size FROM orders WHERE UPPER(COALESCE(asset,''))=? AND dry_run=? AND side LIKE 'SELL_%' ORDER BY id DESC LIMIT 1", (asset, dry)).fetchone()
+            if row:
+                status = str(row[1] or "")
+                item["last_exit"] = {"ts": row[0], "status": status, "side": row[2], "reason": row[3], "price": row[4], "filled_size": row[5]}
+                if enabled:
+                    effective = status in ("exit_filled", "exit_matched", "exit_partial", "exit_dry_run")
+                    item["status"] = ("已启用·有模拟退出" if dry else "已启用·有实盘退出") if effective else "已启用·最近退出待核查"
+                    if mode == "paper" and normal_enabled and effective:
+                        item["status"] = "全程保护·有模拟退出"
+            if mode == "paper" and enabled:
+                pending_conditions = {p["condition_id"] for p in open_paper if p.get("asset") == asset}
+                if pending_conditions:
+                    with db() as c:
+                        decision = c.execute(
+                            "SELECT ts,condition_id,action,reason FROM decisions WHERE asset=? AND dry_run=1 "
+                            "AND action IN ('SKIP_EXIT_BOOK','SKIP_EXIT_SIZE') AND ts>? ORDER BY id DESC LIMIT 1",
+                            (asset, time.time() - 30),
+                        ).fetchone()
+                    if decision and decision[1] in pending_conditions:
+                        item["status"] = "全程保护·等待买盘" if decision[2] == "SKIP_EXIT_BOOK" else "全程保护·等待成交深度"
+                        item["execution_wait"] = {"ts": decision[0], "action": decision[2], "reason": decision[3]}
+        except Exception:
+            pass
+        item["running"] = bool(workers.get(asset))
+        if enabled and not item["running"]:
+            item["status"] = "保护进程未运行"
+        result[asset] = item
+    result["WEATHER"] = {"enabled": False, "mode": "paper", "status": "Paper监控·无止损", "trigger": None, "last_exit": None}
+    result["SPORTS"] = {"enabled": False, "mode": "paper", "status": "Paper监控·无止损", "trigger": None, "last_exit": None}
+    return result
 
 
 def _filter_active_positions(positions: list[dict]) -> list[dict]:
@@ -2387,7 +2437,9 @@ def _compact_sports_meta(meta: dict[str, Any]) -> dict[str, Any]:
     """Keep the 500ms dashboard poll small; detailed sports data is not needed by the card."""
     if not isinstance(meta, dict):
         return {}
-    compact = {key: meta.get(key) for key in ("enabled", "mode", "status", "paper_only", "live_orders") if key in meta}
+    compact = {key: meta.get(key) for key in ("enabled", "mode", "status", "paper_only", "live_orders", "running", "heartbeat_ts", "market_count", "decision_count", "order_count", "orders_new", "settled_new", "error") if key in meta}
+    if isinstance(meta.get("recent_decisions"), list):
+        compact["recent_decisions"] = meta["recent_decisions"][-10:]
     markets = meta.get("markets")
     decisions = meta.get("decisions")
     orders = meta.get("orders")
@@ -2402,395 +2454,43 @@ def _compact_sports_meta(meta: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
-_ws_frame: dict[str, Any] = {"text": "", "event": None}
-_ws_producer_task: "asyncio.Task | None" = None
-
-
-async def _ws_produce_loop() -> None:
-    """Publish frames ON a fixed 1.0s monotonic grid.
-
-    Compute happens between ticks; the event flip (which sets the spacing
-    every client sees) lands exactly on the grid, so compute-time variance
-    becomes bounded latency instead of cadence jitter."""
-    next_tick = time.monotonic() + 0.25
-    while True:
-        try:
-            payload = await asyncio.to_thread(state)
-            text = json.dumps(payload, default=str)
-        except Exception:
-            text = _ws_frame["text"]  # keep pushing the last good frame
-        now = time.monotonic()
-        while next_tick <= now:  # overran the budget: skip missed grid points
-            next_tick += 0.25
-        await asyncio.sleep(next_tick - now)
-        next_tick += 0.25
-        prev_event = _ws_frame["event"]
-        _ws_frame["text"] = text
-        _ws_frame["event"] = asyncio.Event()
-        if prev_event is not None:
-            prev_event.set()
-
-
-from bot import store
-
-
-def _paper_entry_logged(condition_id: str) -> bool:
-    try:
-        return store.has_executed_order(condition_id, True)
-    except Exception:
-        return True  # fail closed: never double-log
-
-
-def _persist_sports_paper(snapshot) -> None:
-    """Copy the sports service's simulated orders into the real paper ledger
-    so resolution/PnL/by-asset all treat them like any other dry-run entry."""
-    try:
-        get = lambda o, k, d=None: o.get(k, d) if isinstance(o, dict) else getattr(o, k, d)
-        markets = {get(m, "market_key"): m for m in (get(snapshot, "markets", []) or [])}
-        for o in (get(snapshot, "orders", []) or []):
-            cid = str(get(o, "market_key") or "")
-            token = str(get(o, "token_id") or "")
-            price = float(get(o, "price") or 0)
-            size = float(get(o, "size") or 0)
-            slug = str(get(o, "slug") or "")
-            if not cid or not token or not (0 < price < 1) or size <= 0:
-                continue
-            if _paper_entry_logged(cid):
-                continue
-            m = markets.get(cid)
-            tokens = list(get(m, "clob_token_ids", []) or []) if m is not None else []
-            side = "UP" if (tokens and str(tokens[0]) == token) else "DOWN"
-            store.log_order(asset="SPORTS", market_slug=slug, condition_id=cid,
-                            token_id=token, side=side, size=size, price=price,
-                            order_id=None, status="dry_run", filled_size=0.0,
-                            entry_rule="sports_paper", dry_run=True)
-            store.log_decision(asset="SPORTS", market_slug=slug, condition_id=cid,
-                               token_id=token, side=side, t_remaining=0.0,
-                               ask_price=price, ask_size=None, action="BUY",
-                               reason=f"sports paper {get(o, 'outcome', '')} "
-                                      f"edge entry @ {price}", dry_run=True)
-    except Exception:
-        pass  # persistence must never break the sports poller
-
-
-_WEATHER_PAPER_ENABLED = os.environ.get(
-    "WEATHER_PAPER_TRADING", "true").strip().lower() in ("1", "true", "yes", "on")
-_WEATHER_PAPER_MIN_EDGE = 0.10
-
-
-def _maybe_weather_paper_entry(market, signal) -> None:
-    """Book a $1 paper entry when the ensemble model disagrees with the
-    market by >= 10 cents.  Runs inside the weather snapshot loop; dormant
-    while no weather markets match."""
-    if not _WEATHER_PAPER_ENABLED:
-        return
-    try:
-        model_yes = float(getattr(signal, "model_yes_probability", None) or 0.0)
-        yes_price = float(getattr(market, "yes_price", 0) or 0)
-        no_price = float(getattr(market, "no_price", 0) or 0)
-        cid = str(getattr(market, "condition_id", "") or "")
-        slug = str(getattr(market, "slug", "") or "")
-        if not cid or _paper_entry_logged(cid):
-            return
-        pick = None
-        if 0.02 < yes_price < 0.95 and model_yes - yes_price >= _WEATHER_PAPER_MIN_EDGE:
-            pick = ("UP", str(getattr(market, "yes_token", "")), yes_price, model_yes - yes_price)
-        elif 0.02 < no_price < 0.95 and (1.0 - model_yes) - no_price >= _WEATHER_PAPER_MIN_EDGE:
-            pick = ("DOWN", str(getattr(market, "no_token", "")), no_price, (1.0 - model_yes) - no_price)
-        if pick is None:
-            return
-        side, token, price, edge = pick
-        if not token:
-            return
-        size = round(1.0 / price, 4)  # $1 notional
-        store.log_order(asset="WEATHER", market_slug=slug, condition_id=cid,
-                        token_id=token, side=side, size=size, price=price,
-                        order_id=None, status="dry_run", filled_size=0.0,
-                        entry_rule="weather_paper", dry_run=True)
-        store.log_decision(asset="WEATHER", market_slug=slug, condition_id=cid,
-                           token_id=token, side=side, t_remaining=0.0,
-                           ask_price=price, ask_size=None, action="BUY",
-                           reason=f"weather ensemble edge {edge:+.2f} @ {price}",
-                           dry_run=True)
-    except Exception:
-        pass
-
-
-_TRADING_DAY_SHIFT = int(float(os.environ.get("TRADING_DAY_UTC_OFFSET_HOURS", "8")) * 3600)
-
-
-_consensus_hist_cache: dict[str, Any] = {"key": None, "rows": []}
-
-
-@app.get("/api/consensus/history")
-def consensus_history(offset: int = 0, limit: int = 10):
-    """Primary vs secondary model opinions per desk cycle, newest first."""
-    offset = max(0, min(int(offset), 5000))
-    limit = max(1, min(int(limit), 50))
-    path = ROOT / "agents" / "out" / "digests.jsonl"
-    try:
-        key = path.stat().st_mtime
-    except OSError:
-        key = None
-    if _consensus_hist_cache["key"] != key:
-        rows: list[dict[str, Any]] = []
-        try:
-            for line in path.read_text(encoding="utf-8").splitlines():
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                c = d.get("consensus")
-                if not c:
-                    continue
-                def _norm_tok(t):
-                    t = str(t or "").upper()
-                    for tok in ("BUY", "SELL", "HOLD"):
-                        if tok in t:
-                            return tok
-                    return ""
-                _pt = _norm_tok(c.get("primary_text"))
-                _st = _norm_tok(c.get("secondary_text"))
-                _ag = bool(_pt) and _pt == _st
-                rows.append({
-                    "ts": d.get("ts"),
-                    "decision": c.get("decision"),
-                    "reason": c.get("reason"),
-                    "agreed": _ag,
-                    "primary_text": str(c.get("primary_text") or "")[:80],
-                    "secondary_text": str(c.get("secondary_text") or "")[:80],
-                    "reviews": d.get("reviews"),
-                    "pnl_usd": d.get("total_pnl_usd"),
-                })
-        except OSError:
-            rows = []
-        rows.reverse()
-        _consensus_hist_cache.update(key=key, rows=rows)
-    rows = _consensus_hist_cache["rows"]
-    return {"rows": rows[offset:offset + limit], "total": len(rows),
-            "offset": offset, "limit": limit}
-
-
-_today_counts_cache: dict[str, Any] = {"ts": 0.0, "value": {"decisions": 0, "orders": 0}}
-
-
-def _today_counts() -> dict[str, Any]:
-    """Beijing-trading-day decision/order counts for the agent cards, 5s cached."""
-    now = time.monotonic()
-    if now - _today_counts_cache["ts"] > 5.0:
-        try:
-            day_cutoff = store.local_day_start_ts()
-            with db() as c:
-                d = c.execute("SELECT COUNT(*) FROM decisions WHERE ts>=?", (day_cutoff,)).fetchone()[0]
-                o = c.execute("SELECT COUNT(*) FROM orders WHERE ts>=?", (day_cutoff,)).fetchone()[0]
-            _today_counts_cache["value"] = {"decisions": int(d), "orders": int(o),
-                                            "since": day_cutoff}
-        except Exception:
-            pass
-        _today_counts_cache["ts"] = now
-    return _today_counts_cache["value"]
-
-
-_pnl_daily_cache: dict[str, dict] = {}
-
-
-@app.get("/api/pnl/daily")
-def pnl_daily(lane: str = "paper", offset: int = 0, limit: int = 14, asset: str = ""):
-    """Per trading-day history with the SAME lot accounting as the headline
-    KPIs (store.realized_pnl_summary_today windowed day by day): early exits
-    realize their own win/loss lots, so day win rates match what the risk
-    gate saw.  Finished days are cached immutably; today recomputes live."""
-    lane = lane if lane in ("paper", "live") else "paper"
-    offset = max(0, min(int(offset), 3650))
-    limit = max(1, min(int(limit), 60))
-    dry = lane == "paper"
-    dry_i = 1 if dry else 0
-    try:
-        with db() as c:
-            row = c.execute(
-                "SELECT MIN(x) FROM ("
-                "SELECT MIN(r.resolved_ts) AS x FROM resolutions r "
-                "JOIN orders o ON o.condition_id=r.condition_id AND o.dry_run=? "
-                "UNION ALL "
-                "SELECT MIN(ts) FROM orders WHERE dry_run=? AND side LIKE 'SELL_%')",
-                (dry_i, dry_i)).fetchone()
-        first_ts = float(row[0]) if row and row[0] else None
-    except Exception:
-        first_ts = None
-    today_start = store.local_day_start_ts()
-    first_day = store.local_day_start_ts(first_ts) if first_ts else today_start
-    span = min(120, int((today_start - first_day) // 86400.0) + 1)
-    rows_out: list[dict[str, Any]] = []
-    for k in range(span):
-        day_start = today_start - k * 86400.0
-        key = f"{lane}:{int(day_start)}"
-        if k > 0 and key in _pnl_daily_cache:
-            summary = _pnl_daily_cache[key]
-        else:
-            summary = store.realized_pnl_summary_today(
-                dry, cutoff=day_start, end=day_start + 86400.0)
-            if k > 0:  # finished trading days never change
-                _pnl_daily_cache[key] = summary
-        if asset:
-            bucket = (summary.get("by_asset") or {}).get(asset.upper()) or {}
-            wins = int(bucket.get("wins") or 0)
-            losses = int(bucket.get("losses") or 0)
-            pnl = float(bucket.get("realized_usd") or 0.0)
-        else:
-            wins = int(summary.get("wins") or 0)
-            losses = int(summary.get("losses") or 0)
-            pnl = float(summary.get("realized_usd") or 0.0)
-        if wins == 0 and losses == 0 and abs(pnl) < 1e-9:
-            continue
-        rows_out.append({
-            "day": time.strftime("%Y-%m-%d", time.gmtime(day_start + store.TRADING_DAY_UTC_OFFSET_HOURS * 3600.0)),
-            "pnl_usd": round(pnl, 4), "wins": wins, "losses": losses,
-        })
-    total_days = len(rows_out)
-    rows_out = rows_out[offset:offset + limit]
-    if lane == "paper":
-        capital = float(getattr(cfg, "paper_equity_usd", 100.0))
-    else:
-        capital = float(_state.get("balance_pusd") or 0.0)
-    return {"lane": lane, "asset": asset.upper(), "rows": rows_out, "total_days": total_days,
-            "offset": offset, "limit": limit,
-            "capital_base_usd": round(capital, 4)}
+def _feed_snapshot() -> dict[str, Any]:
+    weather = _state.get("weather_meta") or {}
+    sports = _state.get("sports_meta") or {}
+    return {
+        "kalshi_weather": dict(weather.get("feed") or {}),
+        "odds": dict(sports.get("feed") or {}),
+    }
 
 
 @app.get("/api/orders")
-def orders_page(offset: int = 0, limit: int = 20, lane: str = "all"):
-    """Paginated order history (paper + live), newest first."""
-    offset = max(0, min(int(offset), 5000))
-    limit = max(1, min(int(limit), 100))
-    lane = lane if lane in ("all", "paper", "live") else "all"
-    rows = recent_orders(limit=min(5000, offset + limit * 3 + 60))
-    if lane == "paper":
-        rows = [r for r in rows if r.get("dry_run")]
-    elif lane == "live":
-        rows = [r for r in rows if not r.get("dry_run")]
-    where = {"all": "", "paper": " WHERE dry_run=1", "live": " WHERE dry_run=0"}[lane]
-    try:
-        with db() as c:
-            total = int(c.execute("SELECT COUNT(*) FROM orders" + where).fetchone()[0])
-    except Exception:
-        total = len(rows)
-    return {"rows": rows[offset:offset + limit], "total": total,
-            "offset": offset, "limit": limit, "lane": lane}
-
-
-def _update_env_keys(changes: dict[str, str]) -> None:
-    env_path = ROOT / ".env"
-    backup = ROOT / f".env.before-risk.{time.strftime('%Y%m%d-%H%M%S')}"
-    text = env_path.read_text(encoding="utf-8")
-    backup.write_text(text, encoding="utf-8")
-    lines = text.splitlines()
-    seen = set()
-    for i, line in enumerate(lines):
-        for key, value in changes.items():
-            if line.startswith(key + "="):
-                lines[i] = f"{key}={value}"
-                seen.add(key)
-    for key, value in changes.items():
-        if key not in seen:
-            lines.append(f"{key}={value}")
-    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-_kelly_flag_cache: dict[str, Any] = {"ts": 0.0, "value": False}
-
-
-def _kelly_sizing_enabled() -> bool:
-    """Current KELLY_SIZING_ENABLED as persisted in .env (5s cached), matching
-    the worker's kelly_sizing._env_flag truthiness so the toggle never lies."""
-    now = time.monotonic()
-    if now - _kelly_flag_cache["ts"] > 5.0:
-        try:
-            v = dotenv_values(ROOT / ".env").get("KELLY_SIZING_ENABLED") or "false"
-            _kelly_flag_cache["value"] = str(v).strip().lower() in ("1", "true", "yes", "on")
-        except Exception:
-            pass
-        _kelly_flag_cache["ts"] = now
-    return bool(_kelly_flag_cache["value"])
-
-
-@app.put("/api/settings/risk")
-async def put_risk_settings(request: Request):
-    """Operator-gated worker trigger lines; applies to .env and restarts the
-    paper workers so the running gate matches what the UI shows."""
-    _require_operator(request)
-    body = await request.json()
-    changes: dict[str, str] = {}
-    note = []
-    if body.get("max_daily_loss_fraction") is not None:
-        loss = max(0.01, min(0.50, float(body["max_daily_loss_fraction"])))
-        changes["MAX_DAILY_LOSS_FRACTION"] = f"{loss:g}"
-        try:
-            cfg.max_daily_loss_fraction = loss
-        except Exception:
-            object.__setattr__(cfg, "max_daily_loss_fraction", loss)
-        note.append(f"日亏损熔断={loss:.0%}")
-    if body.get("max_daily_realized_profit_usd") is not None:
-        cap = max(0.0, min(10000.0, float(body["max_daily_realized_profit_usd"])))
-        changes["MAX_DAILY_REALIZED_PROFIT_USD"] = f"{cap:g}"
-        try:
-            cfg.max_daily_realized_profit_usd = cap
-        except Exception:
-            object.__setattr__(cfg, "max_daily_realized_profit_usd", cap)
-        note.append("每日止盈上限=" + (f"${cap:g}" if cap > 0 else "关闭"))
-    if body.get("paper_equity_usd") is not None:
-        equity = max(10.0, min(100000.0, float(body["paper_equity_usd"])))
-        changes["PAPER_EQUITY_USD"] = f"{equity:g}"
-        try:
-            cfg.paper_equity_usd = equity
-        except Exception:
-            object.__setattr__(cfg, "paper_equity_usd", equity)
-        note.append(f"模拟本金=${equity:g}")
-    if body.get("kelly_sizing_enabled") is not None:
-        kelly_on = bool(body["kelly_sizing_enabled"])
-        changes["KELLY_SIZING_ENABLED"] = "true" if kelly_on else "false"
-        _kelly_flag_cache["ts"] = 0.0
-        note.append("凯利拉闸=" + ("开" if kelly_on else "关"))
-    if not changes:
-        raise HTTPException(status_code=400, detail="没有可应用的字段")
-    _update_env_keys(changes)
-    restarted: list[str] = []
-    if bool(body.get("restart_workers", True)):
-        import subprocess
-        for unit in ("polymarket-auto-btc-paper.service",
-                     "polymarket-auto-eth-paper.service"):
-            try:
-                subprocess.run(["sudo", "-n", "systemctl", "restart", unit],
-                               check=True, capture_output=True, timeout=30)
-                restarted.append(unit.replace("polymarket-auto-", "").replace(".service", ""))
-            except Exception:
-                pass
-    return {"ok": True, "applied": changes, "workers_restarted": restarted,
-            "note": "；".join(note) + ("（worker 已重启生效）" if restarted else "（未重启 worker，重启后生效）")}
-
-
-@app.websocket("/api/ws/state")
-async def ws_state(websocket: WebSocket):
-    """Push the shared state frame at a flat ~1s cadence.
-
-    A single producer task (started lazily with the first socket) rebuilds
-    the frame; sockets only await the new-frame event and send the cached
-    text, so compute time and client count never distort the tick.
-    GET /api/state remains the fallback transport."""
-    global _ws_producer_task
-    await websocket.accept()
-    if _ws_producer_task is None or _ws_producer_task.done():
-        if _ws_frame["event"] is None:
-            _ws_frame["event"] = asyncio.Event()
-        _ws_producer_task = asyncio.create_task(_ws_produce_loop())
-    try:
-        if _ws_frame["text"]:
-            await websocket.send_text(_ws_frame["text"])
-        while True:
-            event = _ws_frame["event"]
-            await event.wait()
-            await websocket.send_text(_ws_frame["text"])
-    except (WebSocketDisconnect, ConnectionError, RuntimeError):
-        return
+def orders_page(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=200),
+                lane: Literal["all", "paper", "live"] = "all",
+                asset: str = ""):
+    """Full order ledger with mode filtering and server-side pagination."""
+    if not DB_PATH.exists():
+        return {"rows": [], "total": 0, "offset": offset, "limit": limit, "lane": lane, "asset": asset.upper() or None}
+    asset_name = asset.strip().upper()
+    if asset_name and asset_name not in ("BTC", "ETH", "WEATHER", "SPORTS"):
+        raise HTTPException(status_code=422, detail="Unsupported asset")
+    with closing(db()) as c:
+        c.execute("BEGIN")
+        where = []
+        params: list[Any] = []
+        if lane != "all":
+            where.append("dry_run=?")
+            params.append(1 if lane == "paper" else 0)
+        if asset_name:
+            where.append("UPPER(COALESCE(asset,''))=?")
+            params.append(asset_name)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        total = int(c.execute("SELECT COUNT(*) FROM orders" + clause, params).fetchone()[0] or 0)
+        rows_sql = """SELECT o.id,o.ts,o.market_slug,o.condition_id,o.token_id,o.asset,o.side,
+                    o.size,o.price,o.order_id,o.status,o.filled_size,o.error,o.dry_run,
+                    r.winning_token, r.resolved_ts
+                    FROM orders o LEFT JOIN resolutions r ON r.condition_id=o.condition_id""" + clause.replace("dry_run", "o.dry_run").replace("asset", "o.asset") + " ORDER BY o.id DESC LIMIT ? OFFSET ?"
+        rows = [dict(row) for row in c.execute(rows_sql, [*params, limit, offset]).fetchall()]
+    return {"rows": rows, "total": total, "offset": offset, "limit": limit, "lane": lane, "asset": asset_name or None}
 
 
 @app.get("/api/state")
@@ -2798,7 +2498,9 @@ def state():
     m = _state.get("market")
     eth_m = _state.get("eth_market")
     now = time.time()
-    pnl = realized_pnl_today()
+    paper_account = _paper_account_snapshot()
+    pnl = realized_pnl_today() if _state.get("bot_mode") == "live" else paper_account["pnl"]
+    paper_positions = paper_account["positions"]
     use_decision_log_fallback = "rtds" not in cfg.price_signal_source.strip().lower()
     btc_signal = _state.get("btc_signal") or (
         _fallback_signal_from_decisions("BTC") if use_decision_log_fallback else None
@@ -2814,15 +2516,18 @@ def state():
         "instance": "polyauto" if _is_polyauto_instance() else "main",
         "service_modes": _service_status_snapshot(),
         "risk_state": _risk_state(pnl),
-        "risk_snapshot": _risk_snapshot(pnl),
+        "risk_snapshot": _risk_snapshot(pnl, paper_positions),
+        "stop_loss": _stop_loss_snapshot(),
         "wallet": {
             "eoa": cfg.wallet_address,
             "deposit": _deposit_wallet_address(),
             "funder": cfg.funder_address,
+            "username": (str(os.environ.get("POLYMARKET_USERNAME") or "").strip() or None),
             "balance_pusd": _state.get("balance_pusd"),
-            "value_usd": _state.get("value_usd") if _state.get("bot_mode") == "live" else (_state.get("value_usd") or _paper_open_stats()[1]),
+            "value_usd": _state.get("value_usd"),
             "binding": _wallet_status(),
         },
+        "multiproduct_live_preflight": _multiproduct_live_preflight(),
         "market": (
             None
             if not m
@@ -2853,26 +2558,16 @@ def state():
         # full paper audit (markets, decisions and simulated orders) available
         # to operators without coupling it to the CLOB order tables.
         "sports_meta": _compact_sports_meta(_state.get("sports_meta") or {}),
+        "feeds": _feed_snapshot(),
         "agent_status": _agent_status_snapshot(),
         "openclaw_bridge": _openclaw_bridge_snapshot(),
-        "llm": {
-            "settings": {
-                "primary_model": _llm_settings_response().get("primary", {}).get("model", ""),
-                "secondary_model": _llm_settings_response().get("secondary", {}).get("model", ""),
-            },
-            "usage": _llm_usage_snapshot(),
-        },
         "positions": _filter_active_positions(_state.get("positions") or []),
+        "paper_positions": paper_positions,
         "settled_positions": _filter_settled_positions(_state.get("positions") or []),
         "pnl": pnl,
-        "mode_split": _mode_split(),
-        "paper_positions": _paper_positions(),
-        "decisions_total": _ledger_totals()["decisions"],
-        "orders_total": _ledger_totals()["orders"],
-        "slow_loop": _slow_loop_extras(),
-        "feeds": _feeds_status(),
+        "mode_split": _mode_split_snapshot(pnl, paper_account),
         "today_counts": _today_counts(),
-        "kelly_sizing_enabled": _kelly_sizing_enabled(),
+        "orders_total": _orders_total(),
         "config": {
             "min_entry_price": cfg.min_entry_price,
             "max_entry_price": cfg.max_entry_price,
@@ -3088,17 +2783,93 @@ def state():
 
 @app.get("/api/sports/summary")
 def sports_summary():
-    """Return the latest isolated sports paper audit snapshot.
+    """Read the durable worker snapshot even during dashboard cold start."""
+    return read_paper_feed_snapshot("SPORTS")
 
-    The endpoint is intentionally backed by the in-memory paper service and
-    exposes its ``paper_only``/``live_orders`` invariants for external
-    monitoring.  It never accepts order commands or CLOB credentials.
+
+@app.get("/api/wallet/funding")
+def wallet_funding():
+    """Return confirmed deposits and withdrawals for the bound wallet only."""
+    cached = _FUNDING_CACHE.get("value")
+    age = time.time() - float(_FUNDING_CACHE.get("ts") or 0.0)
+    if cached is not None and age < 30.0:
+        return cached
+    _start_funding_refresh()
+    return {"available": False, "loading": True, "wallet": _deposit_wallet_address(), "records": [], "deposits": [], "withdrawals": [], "updated_at": time.time(), "source": "polygon_erc20_transfer", "message": "正在读取链上充值提现记录"}
+
+
+@app.websocket("/api/ws/funding")
+async def funding_websocket(websocket: WebSocket):
+    """Push the bound wallet's confirmed deposit/withdrawal history.
+
+    The indexer runs in a background thread and is cached for twenty seconds.
+    The socket sends an initial loading frame, then sends a new snapshot only
+    when records change.  It never falls back to trade or redemption data.
     """
-    snapshot = dict(_state.get("sports_meta") or {})
-    if not snapshot:
-        snapshot = _sports_service.snapshot(status="starting")
-    return snapshot
+    await websocket.accept()
+    last_fingerprint = None
+    try:
+        while True:
+            cached = _FUNDING_CACHE.get("value")
+            age = time.time() - float(_FUNDING_CACHE.get("ts") or 0.0)
+            if cached is None or age >= 20.0:
+                _start_funding_refresh()
+            current = _FUNDING_CACHE.get("value")
+            if isinstance(current, dict):
+                payload = dict(current)
+            else:
+                payload = {
+                    "available": False, "loading": True,
+                    "wallet": _deposit_wallet_address(), "records": [],
+                    "deposits": [], "withdrawals": [],
+                    "updated_at": time.time(),
+                    "source": "polymarket_history",
+                    "message": "正在读取链上充值提现记录",
+                }
+            payload["source"] = payload.get("source") or "polymarket_history"
+            records = payload.get("records") if isinstance(payload.get("records"), list) else []
+            fingerprint = json.dumps(
+                {
+                    "loading": bool(payload.get("loading")),
+                    "source": payload.get("source"),
+                    "error": payload.get("error"),
+                    "records": [(row.get("tx_hash"), row.get("direction"), row.get("amount_usd"), row.get("block_number"))
+                                for row in records if isinstance(row, dict)],
+                },
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            )
+            if fingerprint != last_fingerprint:
+                await websocket.send_json(payload)
+                last_fingerprint = fingerprint
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
+
+@app.get("/api/pnl/daily")
+def pnl_daily(lane: Literal["paper", "live"] = "paper",
+              offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=365),
+              asset: str = ""):
+    """FIFO daily performance with actual asset filtering and Beijing days."""
+    asset_name = asset.strip().upper()
+    if asset_name and asset_name not in ("BTC", "ETH", "WEATHER", "SPORTS"):
+        raise HTTPException(status_code=422, detail="Unsupported asset")
+    dry_run_flag = lane == "paper"
+    all_rows = realized_pnl_by_day(dry_run_flag, days=365, asset=asset_name or None) if DB_PATH.exists() else []
+    balance = float(_state.get("balance_pusd") or 0.0)
+    value = float(_state.get("value_usd") or 0.0)
+    return {
+        "lane": lane, "asset": asset_name or None,
+        "rows": all_rows[offset:offset + limit], "total_days": len(all_rows),
+        "offset": offset, "limit": limit,
+        "capital_base_usd": float(cfg.paper_equity_usd) if dry_run_flag else max(balance + value, 1.0),
+        "trading_timezone": "Asia/Shanghai",
+    }
 
 @app.get("/api/events")
 def events(since_decision: int = Query(0), since_order: int = Query(0)):
@@ -3107,42 +2878,46 @@ def events(since_decision: int = Query(0), since_order: int = Query(0)):
         "orders": recent_orders(limit=50, since_id=since_order),
     }
 
+# P0-P3 multi-product Paper state adapter.  The legacy BTC/ETH endpoints stay
+# intact while the new product API is keyed by product_id and remains Paper-only.
+try:
+    from product_runtime import snapshot as _multi_product_snapshot
+except Exception:
+    _multi_product_snapshot = None
 
-# ---- patch11: TTL micro-caches over second-scale snapshots ----------------
-# These wrap the module-level names; every call site resolves through module
-# globals at runtime, so reassignment here covers state() and the WS producer.
-_snap_cache: dict[str, tuple[float, Any]] = {}
-_snap_refreshing: set[str] = set()
+if _multi_product_snapshot is not None:
+    @app.get("/api/products")
+    def multi_product_state() -> dict[str, Any]:
+        return _multi_product_snapshot()
 
-
-def _snap_cached(name: str, ttl: float, fn):
-    """Stale-while-revalidate: expiry returns the old value instantly and a
-    background thread refreshes, so no frame ever pays the snapshot cost."""
-    import threading
-
-    def refresh(args, kwargs):
+    @app.websocket("/api/ws/products")
+    async def multi_product_ws(websocket: WebSocket) -> None:
+        await websocket.accept()
         try:
-            value = fn(*args, **kwargs)
-            _snap_cache[name] = (time.monotonic(), value)
-        except Exception:
-            pass  # keep serving the stale value
-        finally:
-            _snap_refreshing.discard(name)
+            while True:
+                await websocket.send_json(_multi_product_snapshot())
+                await asyncio.sleep(1.0)
+        except (WebSocketDisconnect, RuntimeError):
+            return
 
-    def wrapper(*args, **kwargs):
-        now = time.monotonic()
-        hit = _snap_cache.get(name)
-        if hit is None:
-            value = fn(*args, **kwargs)  # first call only: compute inline
-            _snap_cache[name] = (time.monotonic(), value)
-            return value
-        if now - hit[0] >= ttl and name not in _snap_refreshing:
-            _snap_refreshing.add(name)
-            threading.Thread(target=refresh, args=(args, kwargs), daemon=True).start()
-        return hit[1]
-    return wrapper
+# P0-P3 multi-product Paper state adapter.  The legacy BTC/ETH endpoints stay
+# intact while the new product API is keyed by product_id and remains Paper-only.
+try:
+    from product_runtime import snapshot as _multi_product_snapshot
+except Exception:
+    _multi_product_snapshot = None
 
+if _multi_product_snapshot is not None:
+    @app.get("/api/products")
+    def multi_product_state() -> dict[str, Any]:
+        return _multi_product_snapshot()
 
-_service_status_snapshot = _snap_cached("service", 3.0, _service_status_snapshot)
-_agent_status_snapshot = _snap_cached("agents", 2.0, _agent_status_snapshot)
-_llm_settings_response = _snap_cached("llm_settings", 10.0, _llm_settings_response)
+    @app.websocket("/api/ws/products")
+    async def multi_product_ws(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            while True:
+                await websocket.send_json(_multi_product_snapshot())
+                await asyncio.sleep(1.0)
+        except (WebSocketDisconnect, RuntimeError):
+            return

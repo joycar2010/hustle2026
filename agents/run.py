@@ -10,7 +10,8 @@ from __future__ import annotations
 import argparse
 import os
 
-from agents import desk_agent, review_agent, search_agent, shill_agent, whale_agent
+from agents import (desk_agent, review_agent, search_agent, shill_agent, whale_agent,
+                    risk_agent, sniper_agent, exit_agent, rug_agent, weather_agent, sports_agent)
 from agents.graph import Node, RoleGraph
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -38,16 +39,28 @@ def build_graph() -> RoleGraph:
     g.add(Node("shill", lambda ctx: {
         "regimes": [r.to_dict() for r in shill_agent.run(ctx.get("db"))],
     }, kind="agent"))
+    # 8龙虾架构：后4个审计agents + 天气/体育审计
+    g.add(Node("risk", lambda ctx: risk_agent.run(ctx.get("db")), needs=["review"], kind="agent"))
+    g.add(Node("sniper", lambda ctx: sniper_agent.run(ctx.get("db")), needs=["review"], kind="agent"))
+    g.add(Node("exit", lambda ctx: exit_agent.run(ctx.get("db")), needs=["review"], kind="agent"))
+    g.add(Node("rug", lambda ctx: rug_agent.run(ctx.get("db")), needs=["review"], kind="agent"))
+    g.add(Node("weather", lambda ctx: weather_agent.run(ctx.get("db")), needs=["review"], kind="agent"))
+    g.add(Node("sports", lambda ctx: sports_agent.run(ctx.get("db")), needs=["review"], kind="agent"))
     g.add(Node("desk", lambda ctx: {
         "digest": desk_agent.run(
             ctx.get("reviews", []), ctx.get("drifts", []),
             ctx.get("proposals_raw", []), period=ctx.get("period", "session"),
-            extras={"whale": ctx.get("whale_profile"),
-                    "regimes": ctx.get("regimes")}),
-    }, needs=["review", "search", "whale", "shill"], kind="agent"))
-    # execution-side roles stay deterministic in the fast loop
-    for role in ("risk", "sniper", "exit", "rug"):
-        g.add(Node(role, None, kind="external"))
+            extras={
+                "whale": ctx.get("whale_profile"),
+                "regimes": ctx.get("regimes"),
+                "risk_audit": ctx.get("risk"),
+                "sniper_audit": ctx.get("sniper"),
+                "exit_audit": ctx.get("exit"),
+                "rug_alert": ctx.get("rug"),
+                "weather_audit": ctx.get("weather"),
+                "sports_audit": ctx.get("sports"),
+            }),
+    }, needs=["review", "search", "whale", "shill", "risk", "sniper", "exit", "rug", "weather", "sports"], kind="agent"))
     return g
 
 

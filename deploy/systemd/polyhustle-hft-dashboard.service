@@ -1,0 +1,17 @@
+[Unit]
+Description=XustlePoly HFT isolated Paper Dashboard
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/polyhustle-hft
+EnvironmentFile=/home/ubuntu/polyhustle-hft/.env
+Environment=PYTHONPATH=/home/ubuntu/polyhustle-hft
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/polyhustle-hft/.venv/bin/uvicorn server.dashboard:app --host 127.0.0.1 --port 8897
+Restart=always
+RestartSec=5
+NoNewPrivileges=false
+[Install]
+WantedBy=multi-user.target

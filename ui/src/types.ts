@@ -4,6 +4,7 @@ export interface Wallet {
   funder?: string;
   balance_pusd: number | null;
   value_usd: number | null;
+  binding?: { bound?: boolean; status?: string; address?: string | null; balance_available?: boolean; value_available?: boolean };
 }
 
 export interface Market {
@@ -341,6 +342,30 @@ export interface State {
   service_modes?: Record<string, { live_enabled?: boolean; can_enable_live?: boolean; mode?: string; running?: boolean }>;
   risk_state: string;
   wallet: Wallet;
+  risk_snapshot?: {
+    state?: string;
+    position_count?: number;
+    position_value_usd?: number;
+    valuation?: 'entry_cost' | 'market';
+    open_orders?: number;
+    open_order_notional_usd?: number;
+    exposure_ratio?: number | null;
+    circuit_reason?: string | null;
+    daily_realized_usd?: number;
+    max_daily_loss_fraction?: number;
+    max_open_positions?: number;
+    updated_at?: number;
+  };
+  /** Deterministic BTC/ETH stop-loss guard status and latest exit event. */
+  stop_loss?: Record<string, {
+    enabled?: boolean;
+    mode?: string;
+    status?: string;
+    trigger?: string | null;
+    window_sec?: number | null;
+    confirmations?: number;
+    last_exit?: { ts?: number; status?: string; side?: string; reason?: string | null; price?: number; filled_size?: number } | null;
+  }>;
   market: Market | null;
   eth_market: Market | null;
   book_up: Book | null;
@@ -352,6 +377,7 @@ export interface State {
   btc_price_history?: PriceHistoryPoint[];
   eth_price_history?: PriceHistoryPoint[];
   positions: Position[];
+  settled_positions?: Position[];
   pnl: PnL;
   config: Config;
   decisions: Decision[];
@@ -362,7 +388,93 @@ export interface State {
   /** Heartbeat snapshots for the OpenClaw role workers. Keys may be English
    * identifiers for backwards compatibility; the UI maps them to Chinese. */
   agent_status?: Record<string, AgentStatus>;
+  openclaw_bridge?: {
+    connected?: boolean;
+    read_only?: boolean;
+    strategy_owner?: string;
+    execution_owner?: string;
+    btc_live?: boolean;
+    eth_live?: boolean;
+    last_decision_id?: number;
+    last_order_id?: number;
+  };
+  /** Paper vs live KPI lanes so the UI can label data provenance. */
+  mode_split?: {
+    paper?: ModeKpis;
+    live?: ModeKpis;
+  };
+  /** Rows behind the paper open value (unresolved dry-run entries). */
+  paper_positions?: PaperPosition[];
+  /** Real ledger totals (MAX id); the arrays above are response windows. */
+  decisions_total?: number;
+  orders_total?: number;
+  /** Beijing-trading-day event counters for the agent cards. */
+  today_counts?: { decisions?: number; orders?: number; since?: number };
+  /** Live KELLY_SIZING_ENABLED as persisted in .env (worker sizing switch). */
+  kelly_sizing_enabled?: boolean;
+  /** systemd truth per paper worker unit: running now + enabled at boot. */
+  paper_services?: Record<string, { active?: boolean; enabled?: boolean; unit?: string }>;
+  /** External feed health (kalshi weather reference + odds consensus). */
+  feeds?: {
+    kalshi_weather?: { scanned?: number; quoted?: number; markets?: number; settled_new?: number; ts?: number };
+    odds?: { source?: string; remaining?: number; matches?: number; events_cached?: number };
+  };
+  /** Slow-loop agent layer: pending human-approval proposals + last digest. */
+  slow_loop?: {
+    proposals?: SlowLoopProposal[];
+    digest?: {
+      period?: string;
+      reviews?: number;
+      total_pnl_usd?: number;
+      win_rate?: number | null;
+      consensus?: { decision?: string; reason?: string } | null;
+      ts?: number;
+    } | null;
+  };
   errors: Record<string, string>;
+}
+
+/** One dry-run lane's realized/today KPIs plus open exposure. */
+export interface ModeKpis {
+  realized_usd?: number;
+  wins?: number;
+  losses?: number;
+  pending?: number;
+  open_count?: number;
+  open_value_usd?: number;
+  /** Authoritative denominator for this lane's return%%: paper equity for
+   * the paper lane, chain balance + live open value for the live lane. */
+  capital_base_usd?: number;
+  /** Today's settled ENTRY PnL per asset (exits excluded; cards only). */
+  by_asset?: Record<string, { realized_usd?: number; wins?: number; losses?: number; pending?: number; open_value_usd?: number }>;
+  /** Lifetime settled performance, separate from today's risk window. */
+  cumulative_realized_usd?: number;
+  cumulative_wins?: number;
+  cumulative_losses?: number;
+  cumulative_by_asset?: Record<string, { realized_usd?: number; wins?: number; losses?: number; pending?: number; open_value_usd?: number }>;
+}
+
+/** An unresolved dry-run entry backing the paper open value. */
+export interface PaperPosition {
+  ts: number;
+  market_slug: string;
+  asset: string;
+  side: string;
+  size: number;
+  price: number;
+  notional_usd: number;
+}
+
+/** A bounded parameter-change proposal awaiting human approval. */
+export interface SlowLoopProposal {
+  key: string;
+  current: unknown;
+  proposed: unknown;
+  reason: string;
+  source_agent: string;
+  confidence: string;
+  status: string;
+  ts: number;
 }
 
 export interface AgentStatus {
@@ -373,38 +485,22 @@ export interface AgentStatus {
   market?: string;
   mode?: 'paper' | 'live' | string;
   detail?: string;
-}
-
-/** One model slot in the dual-model advisor. Optional fields keep old
- * single-model API payloads valid while the backend rolls out support. */
-export interface LlmModelProfile {
-  enabled: boolean;
-  provider: string;
-  base_url: string;
-  model: string;
-  api_key: string;
-  api_key_configured: boolean;
-  timeout_sec: number;
-  max_tokens: number;
-  temperature: number;
-  system_prompt: string;
-}
-
-export interface LlmSettings {
-  enabled: boolean;
-  advisor_enabled: boolean;
-  provider: string;
-  base_url: string;
-  model: string;
-  /** Masked value returned by the server; never a raw API key. */
-  api_key: string;
-  api_key_configured: boolean;
-  timeout_sec: number;
-  max_tokens: number;
-  temperature: number;
-  system_prompt: string;
-  requires_restart?: boolean;
-  /** New dual-model configuration. `primary` mirrors the legacy flat fields. */
-  primary?: LlmModelProfile;
-  secondary?: LlmModelProfile;
+  execution_detail?: string;
+  workflow_stage?: string;
+  last_decision_id?: number;
+  last_order_id?: number;
+  processed_total?: number;
+  data_scope?: Record<string, string> | string;
+  execution_scope?: string;
+  /** Real per-role slow-loop run info overlaid by the dashboard. */
+  slow_loop?: Record<string, {
+    status?: string;
+    workflow_stage?: string;
+    duration_ms?: number;
+    heartbeat_ts?: number;
+    n_reviews?: number;
+    n_degraded?: number;
+    whale_trades?: number;
+    detail?: string;
+  }>;
 }

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 
 from bot.config import Config
@@ -27,17 +27,29 @@ def make_cfg() -> Config:
     )
 
 
-def test_parse_yes_no_weather_market():
-    market = {
+def _future_target_date() -> date:
+    return datetime.now(timezone.utc).date() + timedelta(days=1)
+
+
+def _weather_market(target_date: date, *, outcomes) -> dict:
+    date_text = f"{target_date.strftime('%B')} {target_date.day}, {target_date.year}"
+    return {
         "id": "1",
         "conditionId": "0xabc",
-        "slug": "nyc-high-august-11-2026",
-        "question": "Will the high temperature in New York City be above 80°F on August 11, 2026?",
-        "outcomes": json.dumps(["Yes", "No"]),
-        "clobTokenIds": json.dumps(["yes-token", "no-token"]),
+        "slug": f"nyc-high-{target_date.isoformat()}",
+        "question": (
+            "Will the high temperature in New York City be above "
+            f"80°F on {date_text}?"
+        ),
+        "outcomes": json.dumps(outcomes),
+        "clobTokenIds": json.dumps([f"{str(outcome).lower()}-token" for outcome in outcomes]),
         "outcomePrices": json.dumps(["0.30", "0.70"]),
-        "endDate": "2026-08-12T00:00:00Z",
+        "endDate": f"{target_date.isoformat()}T23:59:00Z",
     }
+
+
+def test_parse_yes_no_weather_market():
+    market = _weather_market(_future_target_date(), outcomes=["Yes", "No"])
     parsed = parse_weather_market(make_cfg(), market)
     assert parsed is not None
     assert parsed.city_key == "nyc"
@@ -47,23 +59,17 @@ def test_parse_yes_no_weather_market():
 
 
 def test_signal_selects_yes_when_ensemble_edge_is_positive():
+    target_date = _future_target_date()
+    market_data = _weather_market(target_date, outcomes=["No", "Yes"])
+    market_data["outcomePrices"] = ["0.80", "0.20"]
     market = parse_weather_market(
         make_cfg(),
-        {
-            "id": "1",
-            "conditionId": "0xabc",
-            "slug": "nyc-high-august-11-2026",
-            "question": "Will the high temperature in New York City be above 80°F on August 11, 2026?",
-            "outcomes": ["No", "Yes"],
-            "clobTokenIds": ["no-token", "yes-token"],
-            "outcomePrices": ["0.80", "0.20"],
-            "endDate": "2026-08-12T00:00:00Z",
-        },
+        market_data,
     )
     assert market is not None
     forecast = EnsembleForecast(
         city_key="nyc",
-        target_date=date(2026, 8, 11),
+        target_date=target_date,
         member_highs=tuple([82.0] * 20 + [79.0] * 11),
         member_lows=tuple([70.0] * 31),
         fetched_at=datetime.now(timezone.utc),

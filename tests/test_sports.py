@@ -10,7 +10,9 @@ from bot.sports_strategy import build_signal, signal_is_allowed
 
 
 def sample_market() -> dict:
-    end = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    now = datetime.now(timezone.utc)
+    event_start = now + timedelta(hours=1)
+    end = (event_start + timedelta(hours=3)).isoformat()
     return {
         "id": "101",
         "conditionId": "0xsp",
@@ -19,7 +21,7 @@ def sample_market() -> dict:
         "tags": ["sports", "basketball", "NBA"],
         "league": "NBA",
         "eventTitle": "Lakers vs Celtics",
-        "eventStartTime": datetime.now(timezone.utc).isoformat(),
+        "eventStartTime": event_start.isoformat(),
         "outcomes": json.dumps(["Lakers", "Celtics"]),
         "clobTokenIds": json.dumps(["tok-a", "tok-b"]),
         "outcomePrices": json.dumps(["0.40", "0.60"]),

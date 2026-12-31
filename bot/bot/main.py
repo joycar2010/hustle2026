@@ -11,6 +11,8 @@ from typing import Optional
 
 from bot import config, store
 from bot.book import TopOfBook, fetch_book
+from bot.kelly_shadow import SHADOW as KELLY_SHADOW
+from bot.kelly_sizing import SIZING as KELLY_SIZING
 from bot.btc_signal import BtcSignal, fetch_btc_signal
 from bot.markets import LiveMarket, fetch_live_market
 from bot.orders import (
@@ -129,12 +131,28 @@ def _runtime_config_for_asset(cfg: config.Config, asset: str) -> config.Config:
     """Map the shared strategy engine onto BTC or ETH 5-minute markets."""
     asset = asset.upper()
     if asset == "BTC":
-        return cfg
+        return replace(
+            cfg,
+            min_entry_price=cfg.btc_min_entry_price,
+            max_entry_price=cfg.btc_max_entry_price,
+            up_min_entry_price=cfg.btc_up_min_entry_price,
+            up_max_entry_price=cfg.btc_up_max_entry_price,
+            reversal_held_bid_drawdown=cfg.btc_reversal_held_bid_drawdown,
+            reversal_confirm_checks=cfg.btc_reversal_confirm_checks,
+            reversal_exit_require_btc_reversal=cfg.btc_reversal_exit_require_signal_reversal,
+        )
     if asset != "ETH":
         raise ValueError(f"unsupported asset: {asset}")
     return replace(
         cfg,
         series_slug=cfg.eth_series_slug,
+        min_entry_price=cfg.eth_min_entry_price,
+        max_entry_price=cfg.eth_max_entry_price,
+        up_min_entry_price=cfg.eth_up_min_entry_price,
+        up_max_entry_price=cfg.eth_up_max_entry_price,
+        reversal_held_bid_drawdown=cfg.eth_reversal_held_bid_drawdown,
+        reversal_confirm_checks=cfg.eth_reversal_confirm_checks,
+        reversal_exit_require_btc_reversal=cfg.eth_reversal_exit_require_signal_reversal,
         btc_delta_filter_enabled=cfg.eth_delta_filter_enabled,
         btc_delta_threshold_usd=cfg.eth_delta_threshold_usd,
         btc_up_min_delta_usd=cfg.eth_up_min_delta_usd,
@@ -798,6 +816,36 @@ def _scale_in_slot(
     return None
 
 
+def _aggregate_open_lots(orders: list[dict]) -> list[dict]:
+    """Hydrate one token position from all its FIFO remainders, not the first lot.
+
+    StrategyState is keyed by condition/token/side. Calling hydrate_open_order
+    once per lot applies its conservative min() merge and silently loses the
+    other lots. Aggregate before hydration and weight the entry cost by the
+    shares still held, rather than by historical shares already sold.
+    """
+    groups: dict[tuple[str, str, str], dict] = {}
+    for order in orders:
+        side = str(order.get("side") or "").upper()
+        size = max(float(order.get("size") or 0.0), 0.0)
+        if side not in ("UP", "DOWN") or size <= 0:
+            continue
+        key = (str(order.get("condition_id") or ""), str(order.get("token_id") or ""), side)
+        original_size = max(float(order.get("original_size") or size), size)
+        exited = max(float(order.get("exited_size") or 0.0), original_size - size)
+        group = groups.setdefault(key, {
+            **order, "side": side, "size": 0.0, "original_size": 0.0,
+            "exited_size": 0.0, "price": 0.0, "stop_loss_pending": False,
+        })
+        prior_size = group["size"]
+        group["size"] += size
+        group["price"] = (group["price"] * prior_size + float(order.get("price") or 0.0) * size) / group["size"]
+        group["original_size"] += original_size
+        group["exited_size"] += exited
+        group["stop_loss_pending"] = group["stop_loss_pending"] or bool(order.get("stop_loss_pending")) or exited > 1e-9
+    return list(groups.values())
+
+
 def maybe_reversal_exit(
     cfg: config.Config,
     client,
@@ -812,7 +860,12 @@ def maybe_reversal_exit(
     btc_signal: Optional[BtcSignal] = None,
     btc_signal_error: Optional[str] = None,
 ) -> bool:
-    """Use local tracked positions and full-size stop-loss exits."""
+    """Protect filled positions inside the configured reversal-exit window.
+
+    Paper mode follows the same timing gate as live mode.  It must not turn a
+    reversal stop into a full-lifecycle exit, because a temporary held-bid
+    drawdown early in a binary market can recover before resolution.
+    """
     if not cfg.reversal_exit_enabled and not cfg.early_reversal_exit_enabled:
         return False
 
@@ -832,6 +885,9 @@ def maybe_reversal_exit(
         exit_window = max(exit_window, cfg.reversal_partial_exit_window_sec)
     if cfg.reversal_exit_enabled and cfg.reversal_late_exit_enabled:
         exit_window = max(exit_window, cfg.reversal_late_window_sec)
+    if t_rem <= 0:
+        # Expired binary contracts belong to the resolver, not to a fabricated exit.
+        return False
     if (
         min_exit_t_remaining is None
         or t_rem < min_exit_t_remaining
@@ -843,12 +899,14 @@ def maybe_reversal_exit(
     if strategy_state is not None:
         open_orders = strategy_state.local_open_orders_for_market(current.condition_id)
         if not open_orders:
-            hydrated_orders = store.open_orders_for_market(current.condition_id, dry_run)
+            hydrated_orders = _aggregate_open_lots(store.open_orders_for_market(current.condition_id, dry_run))
             for order in hydrated_orders:
-                strategy_state.hydrate_open_order(current, order)
+                hydrated = strategy_state.hydrate_open_order(current, order)
+                if hydrated is not None and order.get("stop_loss_pending"):
+                    hydrated.stop_loss_pending = True
             open_orders = strategy_state.local_open_orders_for_market(current.condition_id)
     if not open_orders:
-        open_orders = store.open_orders_for_market(current.condition_id, dry_run)
+        open_orders = _aggregate_open_lots(store.open_orders_for_market(current.condition_id, dry_run))
     if not open_orders:
         return False
 
@@ -864,6 +922,10 @@ def maybe_reversal_exit(
         )
         if position is None and strategy_state is not None:
             position = strategy_state.hydrate_open_order(current, order)
+        if dry_run and float(order.get("exited_size") or 0.0) > 0 and position is not None:
+            # A persisted partial exit is an armed stop, including after a
+            # worker restart. Finish its remaining quantity even if bid recovers.
+            position.stop_loss_pending = True
 
         held_book = _book_for_side(held_side, book_up, book_down)
         sell_bid = held_book.best_bid
@@ -875,7 +937,10 @@ def maybe_reversal_exit(
         remaining_size = _floor_size(
             position.remaining_size if position is not None else float(order["size"])
         )
-        exit_pending = bool(position.stop_loss_pending) if position is not None else False
+        exit_pending = bool(position.stop_loss_pending) if position is not None else bool(order.get("stop_loss_pending"))
+        # Stop-loss applies to every entry price. High-price lots can still
+        # reverse before resolution; bypassing this guard left 0.98-0.99
+        # Paper entries without any protective exit path.
         early_exit = (
             cfg.early_reversal_exit_enabled
             and cfg.early_reversal_exit_min_t_remaining_sec
@@ -898,8 +963,10 @@ def maybe_reversal_exit(
             and not early_exit
             and not partial_exit
             and not late_exit
-            and t_rem <= cfg.reversal_exit_window_sec
-            and t_rem >= cfg.reversal_normal_min_t_remaining_sec
+            and (
+                t_rem <= cfg.reversal_exit_window_sec
+                and t_rem >= cfg.reversal_normal_min_t_remaining_sec
+            )
         )
         if not early_exit and not partial_exit and not late_exit and not normal_exit:
             continue
@@ -932,23 +999,30 @@ def maybe_reversal_exit(
             if early_exit
             else ("partial" if partial_exit else ("late" if late_exit else "normal"))
         )
-        key = (current.condition_id, held_side, exit_tier)
+        # Keep the retry key stable after the position changes from normal to
+        # armed. Otherwise the first retry bypasses the cooldown.
+        key = (current.condition_id, str(order["token_id"]), "stop_loss")
         now = time.time()
 
         if sell_bid is None or sell_bid <= 0:
-            store.log_decision(
-                market_slug=current.market_slug,
-                condition_id=current.condition_id,
-                token_id=str(order["token_id"]),
-                side=held_side,
-                t_remaining=t_rem,
-                ask_price=None,
-                ask_size=held_book.bid_size,
-                action="SKIP_EXIT_BOOK",
-                reason=f"no bid to sell held {held_side}",
-                dry_run=dry_run,
-            )
-            return False
+            wait_key = (current.condition_id, str(order["token_id"]), "book_wait")
+            last_wait_log = exit_attempts.get(wait_key, 0.0)
+            if now - last_wait_log >= max(cfg.order_retry_cooldown_sec, 5.0):
+                exit_attempts[wait_key] = now
+                store.log_decision(
+                    market_slug=current.market_slug,
+                    condition_id=current.condition_id,
+                    token_id=str(order["token_id"]),
+                    side=held_side,
+                    t_remaining=t_rem,
+                    ask_price=None,
+                    ask_size=held_book.bid_size,
+                    action="SKIP_EXIT_BOOK",
+                    reason=(f"waiting for executable bid; held={held_side} "
+                            f"stop_armed={exit_pending}; no fill recorded, retry next poll"),
+                    dry_run=dry_run,
+                )
+            continue
 
         if not exit_pending:
             if sell_bid > held_bid_threshold:
@@ -1011,10 +1085,12 @@ def maybe_reversal_exit(
 
         last_attempt_ts = exit_attempts.get(key, 0.0)
         if (
-            not exit_pending
-            and cfg.order_retry_cooldown_sec > 0
+            cfg.order_retry_cooldown_sec > 0
             and now - last_attempt_ts < cfg.order_retry_cooldown_sec
         ):
+            # P0-2: armed stops used to bypass this cooldown, which combined
+            # with the missing paper fill-recording below into a runaway
+            # full-size re-exit every poll.  Cooldown now always applies.
             return False
 
         attempts, requested_size, visible_exit_size = _plan_exit_attempts(
@@ -1065,20 +1141,56 @@ def maybe_reversal_exit(
         )
 
         if dry_run:
+            # A FOK cannot fill beyond visible depth. Simulate a partial FAK
+            # only when the configured fallback allows it, then retry the
+            # remaining position on the next eligible poll.
+            paper_size = first_attempt.size
+            if not first_attempt.full_depth:
+                if not cfg.sell_exit_fak_fallback_enabled:
+                    exit_attempts[key] = time.time()
+                    store.log_decision(
+                        market_slug=current.market_slug,
+                        condition_id=current.condition_id,
+                        token_id=str(order["token_id"]),
+                        side=held_side,
+                        t_remaining=t_rem,
+                        ask_price=first_attempt.price,
+                        ask_size=visible_exit_size,
+                        action="SKIP_EXIT_SIZE",
+                        reason="Paper FOK killed: insufficient visible depth; position retained",
+                        dry_run=True,
+                    )
+                    continue
+                paper_size = _floor_size(min(first_attempt.size, visible_exit_size))
             exit_attempts[key] = time.time()
             store.log_order(
                 market_slug=current.market_slug,
                 condition_id=current.condition_id,
                 token_id=str(order["token_id"]),
                 side=f"SELL_{held_side}",
-                size=first_attempt.size,
+                size=paper_size,
                 price=first_attempt.price,
                 order_id=None,
                 status="exit_dry_run",
-                filled_size=first_attempt.size * first_attempt.price,
+                filled_size=paper_size * first_attempt.price,
                 error=reason,
                 dry_run=True,
             )
+            # P0-2: same bookkeeping as the live path's note_exit_fill call.
+            # remaining_size drops to zero and note_exit_fill pops the closed
+            # position from local_positions, so the exit loop terminates
+            # instead of re-selling the same lot every poll.
+            if strategy_state is not None:
+                strategy_state.note_exit_fill(
+                    current.condition_id,
+                    str(order["token_id"]),
+                    held_side,
+                    paper_size,
+                    first_attempt.price,
+                    order_id=None,
+                    ts=time.time(),
+                )
+            confirmations[key] = 0
             return True
 
         assert client is not None
@@ -1175,9 +1287,29 @@ def maybe_reversal_exit(
     return False
 
 
+def _reversal_exit_max_entry_price() -> float:
+    """P0-1: entries at or above this price are held to resolution (no
+    held-bid reversal stop).  The qualified 0.98 pockets were validated on
+    hold-to-expiry economics; the held bid dropping to 0.5-0.7 in the tail
+    is normal noise there, so stopping out realizes -40~-70% against a +2%
+    win.  Env-overridable without restarting anything else."""
+    import os
+    try:
+        return float(os.getenv("REVERSAL_EXIT_MAX_ENTRY_PRICE", "0.95"))
+    except ValueError:
+        return 0.95
+
+
 def loop(live: bool, asset: str = "BTC") -> None:
     base_cfg = config.load()
     asset = asset.upper()
+    if live and base_cfg.instance_name == "polyauto":
+        # Keep per-asset gates in the worker so direct shell/systemd
+        # invocations cannot bypass the dashboard controls.
+        if asset == "BTC" and not base_cfg.btc_live_enabled:
+            raise RuntimeError(
+                "BTC_LIVE_ENABLED=false; enable the isolated BTC live switch before starting"
+            )
     if asset == "ETH":
         if not base_cfg.eth_market_enabled:
             raise RuntimeError("ETH_MARKET_ENABLED=false; ETH market monitor is disabled")
@@ -1390,6 +1522,13 @@ def loop(live: bool, asset: str = "BTC") -> None:
         cfg.btc_price_symbol,
         "live" if live else "paper",
     )
+    if dry_run and cfg.reversal_exit_enabled:
+        log.info(
+            "Paper stop protection: configured reversal window %.0f-%.0fs; "
+            "visible-depth fills; no live orders",
+            cfg.reversal_exit_window_sec,
+            cfg.reversal_exit_min_t_remaining_sec,
+        )
 
     current: Optional[LiveMarket] = None
     last_market_refresh = 0.0
@@ -1425,7 +1564,7 @@ def loop(live: bool, asset: str = "BTC") -> None:
 
         stop_reason = daily_realized_profit_stop_reason(cfg, dry_run)
         if stop_reason is not None:
-            log.warning("daily realized profit target reached: %s", stop_reason)
+            log.warning("%s", stop_reason)
             break
 
         # Refresh live market every 5s, or when the current one expires.
@@ -1497,7 +1636,21 @@ def loop(live: bool, asset: str = "BTC") -> None:
                 if reversal_min_t_remaining is None
                 else min(reversal_min_t_remaining, cfg.reversal_exit_min_t_remaining_sec)
             )
-        if already_bought and scale_in is None and (
+        # Paper positions should be monitored for reversal exits only during
+        # the configured exit window.  Monitoring them for the full market
+        # lifecycle defeats the timing gate in maybe_reversal_exit() and
+        # recreates the premature-exit bias this guard is meant to prevent.
+        paper_position_monitor = (
+            dry_run
+            and reversal_enabled
+            and already_bought
+            and t_rem <= reversal_window
+            and (
+                reversal_min_t_remaining is None
+                or t_rem >= reversal_min_t_remaining
+            )
+        )
+        if not paper_position_monitor and already_bought and scale_in is None and (
             not reversal_enabled
             or t_rem > reversal_window
             or (
@@ -1511,7 +1664,7 @@ def loop(live: bool, asset: str = "BTC") -> None:
         # Skip if already attempted this market in this process or a prior run.
         # Only fetch books when we're in (or near) the buy window — save bandwidth.
         buy_window_upper = buy_window_upper_sec(cfg)
-        if t_rem > buy_window_upper + 10:
+        if not paper_position_monitor and t_rem > buy_window_upper + 10:
             time.sleep(min(t_rem - buy_window_upper, 5.0))
             continue
 
@@ -1545,6 +1698,12 @@ def loop(live: bool, asset: str = "BTC") -> None:
             btc_signal,
             btc_signal_error,
         ):
+            time.sleep(cfg.poll_interval_sec)
+            continue
+
+        if stop_reason is not None:
+            # A Paper daily entry target must not shut down protection and
+            # resolution of existing positions.
             time.sleep(cfg.poll_interval_sec)
             continue
 
@@ -1748,6 +1907,32 @@ def loop(live: bool, asset: str = "BTC") -> None:
             continue
 
         equity = account_equity_usd(cfg, dry_run)
+
+        # Pocket-Kelly sizing switch (KELLY_SIZING_ENABLED, default off).
+        # None -> legacy sizing untouched; 0.0 -> pocket unqualified, skip the
+        # entry; >0 -> replace the flat risk fraction, which then flows through
+        # both target_order_size calls via d.risk_fraction.
+        kelly_fraction = KELLY_SIZING.fraction(asset, t_rem, float(d.price or 0.0))
+        if kelly_fraction is not None:
+            if kelly_fraction <= 0.0:
+                store.log_decision(
+                    market_slug=current.market_slug,
+                    condition_id=current.condition_id,
+                    token_id=d.token_id,
+                    side=d.side,
+                    t_remaining=t_rem,
+                    ask_price=d.price,
+                    ask_size=None,
+                    action="SKIP_KELLY_POCKET",
+                    reason=(
+                        f"{d.side} ask={d.price} t_rem={t_rem:.1f}s "
+                        f"outside qualified Kelly pockets"
+                    ),
+                    dry_run=dry_run,
+                )
+                continue
+            d = replace(d, risk_fraction=kelly_fraction)
+
         side_book = book_up if d.side == "UP" else book_down
         order_size = target_order_size(
             cfg,
@@ -1776,6 +1961,7 @@ def loop(live: bool, asset: str = "BTC") -> None:
             equity_usd=equity,
             order_cost_usd=order_cost,
             risk_fraction=d.risk_fraction,
+            asset=asset,
         )
         if not ok:
             store.log_decision(
@@ -2038,6 +2224,7 @@ def loop(live: bool, asset: str = "BTC") -> None:
             equity_usd=equity,
             order_cost_usd=fresh_cost,
             risk_fraction=d.risk_fraction,
+            asset=asset,
         )
         if not ok:
             store.log_decision(
@@ -2225,6 +2412,20 @@ def loop(live: bool, asset: str = "BTC") -> None:
             ask_size=side_book.ask_size,
             action="BUY",
             reason=f"{d.reason} cost={order_cost:.2f} equity={equity if equity is not None else 'unknown'}",
+            dry_run=dry_run,
+        )
+        # Log-only Kelly pocket shadow: records what pocket sizing would do
+        # next to the actual order; never alters behavior (see kelly_shadow.py).
+        KELLY_SHADOW.observe(
+            asset=asset,
+            market_slug=current.market_slug,
+            side=d.side,
+            entry_rule=d.entry_rule,
+            ask=float(d.price),
+            t_remaining=t_rem,
+            equity=equity,
+            actual_size=order_size,
+            actual_cost=order_cost,
             dry_run=dry_run,
         )
 

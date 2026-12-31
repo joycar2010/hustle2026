@@ -210,16 +210,20 @@ def allowed_to_trade(
     equity_usd: Optional[float] = None,
     order_cost_usd: Optional[float] = None,
     risk_fraction: Optional[float] = None,
+    asset: Optional[str] = None,
+    max_open_positions: Optional[int] = None,
 ) -> tuple[bool, str]:
     if cfg.max_orders_per_hour > 0:
         hourly_attempts = order_attempts_since(time.time() - 3600.0, dry_run)
         if hourly_attempts >= cfg.max_orders_per_hour:
             return False, f"hourly order cap ({hourly_attempts}/{cfg.max_orders_per_hour}) reached"
 
-    if cfg.max_open_positions > 0:
-        open_positions = open_positions_count(dry_run)
-        if open_positions >= cfg.max_open_positions:
-            return False, f"max_open_positions ({open_positions}/{cfg.max_open_positions}) reached"
+    position_cap = cfg.max_open_positions if max_open_positions is None else int(max_open_positions)
+    if position_cap > 0:
+        open_positions = open_positions_count(dry_run, asset=asset)
+        lane = f" {asset}" if asset else ""
+        if open_positions >= position_cap:
+            return False, f"max_open_positions{lane} ({open_positions}/{position_cap}) reached"
 
     if equity_usd is None:
         equity_usd = account_equity_usd(cfg, dry_run)

@@ -7,9 +7,10 @@ metadata and never touches the CLOB trading client.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 import logging
+import os
 import re
 from typing import Any, Iterable, Optional
 
@@ -228,7 +229,15 @@ def parse_sports_market(cfg_or_market: Any, market: Optional[dict[str, Any]] = N
         return None
     neg_risk = _bool(market.get("negRisk"))
     question = _text(market.get("question") or market.get("groupItemTitle"))
-    event_start = _timestamp(market.get("eventStartTime") or market.get("startDate") or market.get("eventDate"))
+    # startDate is Gamma's LISTING time, not kickoff. Never match odds to it.
+    event_start = _timestamp(market.get("gameStartTime") or market.get("eventStartTime") or market.get("startTime") or market.get("eventDate"))
+    if event_start is not None and event_start <= now:
+        return None
+    market_type = str(market.get("sportsMarketType") or "").lower()
+    if market_type and market_type != "moneyline":
+        return None
+    if {item.lower() for item in outcomes} == {"yes", "no"}:
+        return None  # futures/props require a separate model, not two-team h2h
     return SportsMarket(
         condition_id=condition_id,
         market_id=_text(market.get("id")),
@@ -268,15 +277,25 @@ def fetch_sports_markets(cfg: Any, *, pages: Optional[int] = None, session: Any 
     # each child market.  Copy only descriptive metadata into a temporary
     # record so the parser can apply the same strict binary/token/date rules.
     try:
-        for page in range(page_count):
+        # Query model-supported leagues first. A global sports listing is
+        # dominated by stale props/futures and hides today's moneylines.
+        league_tags = {"americanfootball_nfl":"nfl", "basketball_nba":"nba",
+                       "baseball_mlb":"mlb", "icehockey_nhl":"nhl"}
+        configured = os.environ.get("ODDS_API_SPORTS", "americanfootball_nfl,baseball_mlb,basketball_nba,icehockey_nhl")
+        tags = list(dict.fromkeys(league_tags[s.strip()] for s in configured.split(",") if s.strip() in league_tags)) or ["sports"]
+        for tag, page in ((tag, page) for tag in tags for page in range(min(page_count,2))):
             response = session.get(
                 f"{base}/events",
                 params={
-                    "tag_slug": "sports",
+                    "tag_slug": tag,
                     "closed": "false",
                     "active": "true",
                     "limit": 100,
                     "offset": page * 100,
+                    "order": "startTime",
+                    "ascending": "true",
+                    "end_date_min": datetime.now(timezone.utc).isoformat(),
+                    "start_date_min": (datetime.now(timezone.utc)-timedelta(days=30)).isoformat(),
                 },
                 timeout=10,
             )
@@ -296,7 +315,7 @@ def fetch_sports_markets(cfg: Any, *, pages: Optional[int] = None, session: Any 
                 event_tags = event.get("tags") or ["sports"]
                 event_league = event.get("league") or event.get("leagueName")
                 event_title = event.get("title") or event.get("eventTitle")
-                event_start = event.get("startDate") or event.get("eventStartTime")
+                event_start = event.get("startTime") or event.get("eventStartTime")
                 for raw in children:
                     if not isinstance(raw, dict):
                         continue
@@ -315,8 +334,7 @@ def fetch_sports_markets(cfg: Any, *, pages: Optional[int] = None, session: Any 
                     )
                     if parsed:
                         found[parsed.market_key] = parsed
-            if len(payload) < 100:
-                break
+            # Next tag must still be queried even when this league has few events.
     except Exception as exc:
         # Do not make a transient event API outage hide the general feed.
         log.debug("sports event discovery failed: %s", exc)
@@ -326,7 +344,8 @@ def fetch_sports_markets(cfg: Any, *, pages: Optional[int] = None, session: Any 
     for page in range(page_count):
         response = session.get(
             f"{base}/markets",
-            params={"closed": "false", "active": "true", "limit": 100, "offset": page * 100},
+            params={"closed": "false", "active": "true", "limit": 100, "offset": page * 100,
+                    "order": "endDate", "ascending": "true", "end_date_min": datetime.now(timezone.utc).isoformat()},
             timeout=10,
         )
         if response.status_code in (404, 422):
