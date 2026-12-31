@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "updated_at": 1798662749.2235222,
+  "products": {
+    "btc5m_a_v2": {
+      "paper_enabled": true,
+      "live_enabled": true,
+      "order_amount_usd": 15.0,
+      "daily_loss_fraction": 0.01,
+      "daily_profit_fraction": 0.07,
+      "capital_base_usd": 282.24
+    },
+    "eth5m": {
+      "paper_enabled": true,
+      "live_enabled": true,
+      "order_amount_usd": 15.0,
+      "daily_loss_fraction": 0.01,
+      "daily_profit_fraction": 0.07,
+      "capital_base_usd": 282.24
+    },
+    "btc15m_le": {
+      "paper_enabled": true,
+      "live_enabled": true,
+      "order_amount_usd": 15.0,
+      "daily_loss_fraction": 0.01,
+      "daily_profit_fraction": 0.07,
+      "capital_base_usd": 282.24
+    },
+    "sol5m": {
+      "paper_enabled": true,
+      "live_enabled": true,
+      "order_amount_usd": 15.0,
+      "daily_loss_fraction": 0.01,
+      "daily_profit_fraction": 0.07,
+      "capital_base_usd": 282.24
+    },
+    "xrp5m": {
+      "paper_enabled": true,
+      "live_enabled": true,
+      "order_amount_usd": 15.0,
+      "daily_loss_fraction": 0.01,
+      "daily_profit_fraction": 0.07,
+      "capital_base_usd": 282.24
+    },
+    "bnb5m": {
+      "paper_enabled": true,
+      "live_enabled": true,
+      "order_amount_usd": 15.0,
+      "daily_loss_fraction": 0.01,
+      "daily_profit_fraction": 0.07,
+      "capital_base_usd": 282.24
+    }
+  }
+}

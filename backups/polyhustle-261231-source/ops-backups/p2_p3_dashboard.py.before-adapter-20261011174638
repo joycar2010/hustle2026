@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Small read-only dashboard for the isolated PolyDex P2/P3 test lane."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+P1 = Path(os.getenv("P1_STATE_DIR", "/var/lib/poly-dex-test/p1")) / "state.json"
+P2P3 = Path(os.getenv("P2P3_STATE_DIR", "/var/lib/poly-dex-test/p2-p3")) / "state.json"
+
+HTML = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PolyDexTest · P2/P3 Paper 控制台</title>
+<style>
+body{margin:0;background:#080b12;color:#e7edf7;font:14px system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:1180px;margin:0 auto;padding:24px}h1{font-size:22px;margin:0 0 4px}.sub{color:#8290a8;margin-bottom:20px}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{background:#111827;border:1px solid #263349;border-radius:10px;padding:14px}.label{color:#91a0b8;font-size:12px}.value{font-size:23px;font-weight:700;margin-top:6px}.ok{color:#41d18b}.warn{color:#f8c15c}.bad{color:#ff6675}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #1e293b}.row:last-child{border:0}.pill{padding:2px 7px;border-radius:99px;font-size:11px;background:#25324a}.paper{color:#72b7ff}.muted{color:#8290a8}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px;border-bottom:1px solid #1e293b;font-size:12px}th{color:#91a0b8;font-weight:500}@media(max-width:750px){main{padding:14px}.kpis,.grid{grid-template-columns:1fr 1fr}.grid{display:block}.card{margin-bottom:12px}}
+</style></head><body><main>
+<h1>PolyDexTest · P2/P3 Paper 控制台</h1><div class="sub">公共行情只读 · 所有资产 Paper / Watch-only · <span id="updated">加载中</span></div>
+<div class="kpis"><div class="card"><div class="label">运行模式</div><div id="mode" class="value paper">PAPER</div></div><div class="card"><div class="label">P1 有效市场</div><div id="markets" class="value">-</div></div><div class="card"><div class="label">P2 风控资产</div><div id="risk" class="value">-</div></div><div class="card"><div class="label">P3 Paper 观察市场</div><div id="p3" class="value">-</div></div></div>
+<div class="grid"><section class="card"><h3>P2 风控快照</h3><div id="riskRows" class="muted">加载中…</div></section><section class="card"><h3>P3 资产适配</h3><div id="p3Rows" class="muted">加载中…</div></section></div>
+<section class="card" style="margin-top:14px"><h3>Paper 运行边界</h3><div class="row"><span>钱包私钥 / L2 凭证</span><b class="ok">未加载</b></div><div class="row"><span>真实下单路径</span><b class="ok">禁用</b></div><div class="row"><span>结算源</span><span class="muted">仅记录公开来源，逐资产审核</span></div></section>
+</main><script>
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function refresh(){try{const [a,b]=await Promise.all([fetch('/api/p1').then(r=>r.json()),fetch('/api/p2-p3').then(r=>r.json())]);const assets=a.assets||{};const valid=Object.values(assets).reduce((n,x)=>n+(x.markets||0),0);const risk=b.p2?.assets||{};const p3=b.p3||{};const p3n=Object.values(p3).reduce((n,x)=>n+(x.markets||0),0);document.querySelector('#markets').textContent=valid;document.querySelector('#risk').textContent=Object.keys(risk).length;document.querySelector('#p3').textContent=p3n;document.querySelector('#updated').textContent='更新 '+new Date().toLocaleTimeString();document.querySelector('#riskRows').innerHTML=Object.entries(risk).map(([k,v])=>`<div class="row"><span>${esc(k)} <small class="muted">波动 ${Number(v.volatility||0).toFixed(4)} · 点差 ${Number(v.spread||0).toFixed(3)}</small></span><b class="${v.status==='ALLOW'?'ok':v.status==='BLOCK'?'bad':'warn'}">${esc(v.status)}</b></div>`).join('')||'<span class="muted">等待 P1 数据</span>';document.querySelector('#p3Rows').innerHTML=Object.entries(p3).filter(([,v])=>v.markets).map(([k,v])=>`<div class="row"><span>${esc(k)} <small class="muted">${esc(v.category)}</small></span><b class="paper">${v.markets} · PAPER</b></div>`).join('')||'<span class="muted">暂无匹配的资产市场</span>';}catch(e){document.querySelector('#updated').textContent='数据暂不可用'}}refresh();setInterval(refresh,15000);
+</script></body></html>"""
+
+
+def read(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"status": "stale", "error": "snapshot unavailable"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args) -> None:
+        return
+
+    def send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            body = HTML.encode()
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
+        if path == "/health":
+            self.send_json({"status": "ok", "mode": "paper", "ts": time.time()}); return
+        if path == "/api/p1":
+            self.send_json(read(P1)); return
+        if path == "/api/p2-p3":
+            self.send_json(read(P2P3)); return
+        self.send_json({"error": "not found"}, 404)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html", "/health", "/api/p1", "/api/p2-p3"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8" if path in ("/", "/index.html") else "application/json; charset=utf-8")
+            self.end_headers()
+            return
+        self.send_response(404); self.end_headers()
+
+
+def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(); parser.add_argument("--host", default=os.getenv("P2P3_DASHBOARD_HOST", "127.0.0.1")); parser.add_argument("--port", type=int, default=int(os.getenv("P2P3_DASHBOARD_PORT", "8787"))); args = parser.parse_args()
+    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
