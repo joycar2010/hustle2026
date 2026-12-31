@@ -1,0 +1,17 @@
+[Unit]
+Description=Poly261205 Paper Dashboard API
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/poly261205/release
+EnvironmentFile=/home/ubuntu/poly261205/release/.env
+Environment=DASHBOARD_PORT=8787
+Environment=PYTHONPATH=/home/ubuntu/poly261205/release
+ExecStart=/home/ubuntu/poly261205/.venv/bin/python -m btc5m dashboard
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

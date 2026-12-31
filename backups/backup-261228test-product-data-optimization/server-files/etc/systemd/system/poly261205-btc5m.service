@@ -1,0 +1,16 @@
+[Unit]
+Description=Poly261205 Paper btc5m
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/poly261205/release
+EnvironmentFile=/home/ubuntu/poly261205/release/.env
+Environment=PYTHONPATH=/home/ubuntu/poly261205/release
+ExecStart=/home/ubuntu/poly261205/.venv/bin/python -m btc5m --series btc5m --mode split_sell
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target
