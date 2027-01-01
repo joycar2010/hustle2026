@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Optional
 
 from btc5m.config import Config
+from py_clob_client_v2.clob_types import TradeParams
 
 
 @dataclass(frozen=True)
@@ -15,6 +17,8 @@ class OrderResult:
     avg_price: Optional[float]
     error: Optional[str]
     raw: Optional[dict] = None
+    submitted: bool = False
+    ambiguous: bool = False
 
 
 def build_client(cfg: Config):
@@ -42,6 +46,123 @@ def build_client(cfg: Config):
     )
 
 
+def _request_exception(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return 'timeout' in text or 'timed out' in text or 'request exception' in text
+
+
+def reconcile_recent_trade(client, *, condition_id: str, token_id: str,
+                           submitted_at: float, min_size: float = 0.0,
+                           max_age_sec: float = 45.0,
+                           order_id: Optional[str] = None) -> Optional[OrderResult]:
+    """Recover an accepted BUY after an ambiguous CLOB response."""
+    try:
+        trades = client.get_trades(
+            TradeParams(market=condition_id, asset_id=token_id,
+                        after=max(0, int(submitted_at - 3)),
+                        before=int(submitted_at + max_age_sec)),
+            only_first_page=True,
+        )
+    except Exception:
+        return None
+    matched = []
+    for trade in trades or []:
+        ids = {str(v) for v in (trade.get('taker_order_id'),
+                                trade.get('maker_order_id'),
+                                trade.get('order_id'), trade.get('id')) if v}
+        if order_id and str(order_id) not in ids:
+            continue
+        if str(trade.get('asset_id') or '') != str(token_id):
+            continue
+        if str(trade.get('market') or '').lower() != str(condition_id).lower():
+            continue
+        if str(trade.get('side') or '').upper() != 'BUY':
+            continue
+        try:
+            ts = float(trade.get('match_time') or trade.get('last_update') or 0.0)
+            size = float(trade.get('size') or 0.0)
+            price = float(trade.get('price') or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if (ts and ts < submitted_at - 3) or size <= 0 or price <= 0:
+            continue
+        matched.append((ts, size, price, trade))
+    if not matched:
+        return None
+    matched.sort(key=lambda row: row[0], reverse=True)
+    total_size = sum(row[1] for row in matched)
+    if min_size > 0 and total_size < min_size * 0.50:
+        return None
+    total_amount = sum(row[1] * row[2] for row in matched)
+    avg = total_amount / total_size if total_size else None
+    latest = matched[0][3]
+    recovered_id = latest.get('taker_order_id') or latest.get('maker_order_id') or latest.get('order_id') or latest.get('id')
+    return OrderResult(order_id=str(recovered_id) if recovered_id else None,
+                       status='matched', filled_size=total_size,
+                       avg_price=avg, error='reconciled after submit timeout',
+                       raw={'trades': [row[3] for row in matched]},
+                       submitted=True, ambiguous=False)
+
+def _response_filled_size(resp: dict, *, side: str = "BUY") -> float:
+    keys = (("takingAmount", "filled", "size", "matchedSize", "filledSize", "makingAmount")
+            if str(side).upper() == "BUY" else
+            ("makingAmount", "filled", "size", "matchedSize", "filledSize", "takingAmount"))
+    for key in keys:
+        value = resp.get(key)
+        if value in (None, ""):
+            continue
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            continue
+        if key in {"takingAmount", "makingAmount"} and abs(parsed) >= 1000:
+            parsed /= 1_000_000.0
+        return max(parsed, 0.0)
+    return 0.0
+
+
+def poll_order(client, order_id: str, *, side: str = "BUY") -> Optional[OrderResult]:
+    """Read one delayed CLOB order without submitting anything."""
+    try:
+        raw = client.get_order(str(order_id))
+        resp = dict(raw) if not isinstance(raw, dict) else raw
+    except Exception:
+        return None
+    status = str(resp.get("status") or resp.get("state") or "unknown").upper()
+    filled = _response_filled_size(resp, side=side)
+    terminal_failure = status in {"CANCELED", "CANCELLED", "FAILED", "REJECTED", "EXPIRED"}
+    matched = filled > 0 and status not in {"OPEN", "LIVE", "DELAYED", "PENDING", "QUEUED"}
+    if not matched and not terminal_failure:
+        return OrderResult(str(order_id), "pending", filled, None, None, raw=resp)
+    price = None
+    for key in ("price", "avgPrice", "average_price", "averagePrice"):
+        if resp.get(key) not in (None, ""):
+            try:
+                price = float(resp[key])
+                break
+            except (TypeError, ValueError):
+                pass
+    return OrderResult(
+        str(order_id), "matched" if matched else status.lower(), filled, price,
+        None if matched else str(resp.get("errorMsg") or status), raw=resp,
+    )
+
+
+def _filled_amount_to_shares(value: object, field: str) -> float:
+    """Normalize CLOB response amounts without confusing quote with shares.
+
+    `sizeMatched`/`size_matched` and `size` are already share quantities in the
+    SDK response. Raw `takingAmount`/`makingAmount` values are fixed-point
+    collateral/outcome amounts, so convert the large integer representation.
+    The small-value fallback keeps compatibility with py-clob-client responses
+    that already normalized those fields.
+    """
+    amount = float(value)
+    if field in {"takingAmount", "makingAmount"} and abs(amount) >= 1000:
+        amount /= 1_000_000.0
+    return amount
+
+
 def place_buy_fok(
     client,
     *,
@@ -51,41 +172,34 @@ def place_buy_fok(
     tick_size: float,
     neg_risk: bool,
 ) -> OrderResult:
-    from py_clob_client_v2.clob_types import (
-        OrderArgsV2,
-        OrderType,
-        PartialCreateOrderOptions,
-    )
+    from py_clob_client_v2.clob_types import OrderArgsV2, OrderType, PartialCreateOrderOptions
     from py_clob_client_v2.order_builder.constants import BUY
-
     args = OrderArgsV2(token_id=token_id, price=price, size=size, side=BUY)
     opts = PartialCreateOrderOptions(tick_size=str(tick_size), neg_risk=neg_risk)
     try:
         signed = client.create_order(args, opts)
+    except Exception as exc:
+        return OrderResult(None, 'pre_submit_error', 0.0, None, str(exc), submitted=False)
+    submitted_at = time.time()
+    try:
         resp = dict(client.post_order(signed, order_type=OrderType.FOK))
-    except Exception as exc:  # noqa: BLE001
-        return OrderResult(
-            order_id=None,
-            status="error",
-            filled_size=0.0,
-            avg_price=None,
-            error=str(exc),
-        )
-
-    order_id = resp.get("orderID") or resp.get("orderId") or resp.get("id")
+    except Exception as exc:
+        ambiguous = _request_exception(exc)
+        return OrderResult(None, 'timeout_pending_reconcile' if ambiguous else 'post_submit_error',
+                           0.0, None, str(exc), raw={'submitted_at': submitted_at},
+                           submitted=True, ambiguous=ambiguous)
+    order_id = resp.get('orderID') or resp.get('orderId') or resp.get('id')
     filled = 0.0
-    for key in ("makingAmount", "filled", "size"):
-        if resp.get(key) not in (None, ""):
+    # BUY takingAmount is shares. Do not treat makingAmount (pUSD) as shares.
+    for key in ('sizeMatched', 'size_matched', 'takingAmount', 'filled', 'size'):
+        if resp.get(key) not in (None, ''):
             try:
-                filled = float(resp[key])
+                filled = _filled_amount_to_shares(resp[key], key)
                 break
             except (TypeError, ValueError):
                 pass
-    return OrderResult(
-        order_id=str(order_id) if order_id else None,
-        status=str(resp.get("status") or "unknown"),
-        filled_size=filled,
-        avg_price=price if filled > 0 else None,
-        error=resp.get("errorMsg") or None,
-        raw=resp,
-    )
+    return OrderResult(str(order_id) if order_id else None,
+                       str(resp.get('status') or 'unknown'), filled,
+                       price if filled > 0 else None,
+                       resp.get('errorMsg') or None, raw=resp,
+                       submitted=True, ambiguous=False)

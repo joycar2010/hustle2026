@@ -513,6 +513,35 @@ def _paper_audit(product_key: str) -> dict[str, Any]:
     }
 
 
+def _latest_filter(path: Path) -> dict[str, Any]:
+    """Expose the newest Paper execution filter for the product card."""
+    conn = _connect(path)
+    if conn is None or not _table_exists(conn, "events"):
+        return {}
+    try:
+        row = conn.execute(
+            "SELECT market_slug, payload, ts FROM events WHERE kind='decision' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return {}
+        try:
+            payload = json.loads(row[1])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+        return {
+            "market_slug": row[0],
+            "reason": str(payload.get("reason") or ""),
+            "action": str(payload.get("action") or ""),
+            "fee_rate": payload.get("fee_rate"),
+            "book_age_sec": payload.get("book_age_sec"),
+            "book_depth": payload.get("book_depth"),
+            "book_spread": payload.get("book_spread"),
+            "ts": row[2],
+        }
+    finally:
+        conn.close()
+
+
 def _product_payload(product) -> dict[str, Any]:
     cfg = load()
     path = _product_db_path(product.key)
@@ -579,6 +608,7 @@ def _product_payload(product) -> dict[str, Any]:
         activity = maker_session_activity_report(path)
         daily = _daily_bundle(path, is_maker=True, bankroll=cfg.paper_bankroll_usd)
     detail = str(hb.get("detail") or "")
+    latest_filter = _latest_filter(path)
     label = _heartbeat_status_label(
         detail,
         enabled=True,
@@ -611,6 +641,7 @@ def _product_payload(product) -> dict[str, Any]:
         "flats": activity["flats"],
         "daily": daily,
         "heartbeat": hb if hb else {"ok": False, "reason": "missing heartbeat"},
+        "last_filter": latest_filter,
         "status_label": label,
         "audit": _paper_audit(product.key),
     }
@@ -871,7 +902,7 @@ def state() -> dict[str, Any]:
     market_obj = None
     up = down = signal = None
     try:
-        m = fetch_live_market(cfg.gamma_host, cfg.series_slug)
+        m = fetch_live_market(cfg.gamma_host, cfg.series_slug, window_sec=cfg.window_sec, slug_prefix=cfg.market_slug_prefix, clob_host=cfg.clob_host)
         if m:
             market_obj = {
                 "slug": m.market_slug,

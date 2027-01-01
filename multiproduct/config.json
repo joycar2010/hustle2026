@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": 1798717427.3436496,
+  "updated_at": 1798736105.079666,
   "products": {
     "btc5m_a_v2": {
       "paper_enabled": true,
@@ -19,7 +19,7 @@
       "capital_base_usd": 282.24
     },
     "btc15m_le": {
-      "paper_enabled": false,
+      "paper_enabled": true,
       "live_enabled": false,
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,

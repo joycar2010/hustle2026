@@ -22,14 +22,19 @@ CONFIG_PATH = ROOT / "multiproduct" / "config.json"
 LOCK_PATH = ROOT / "run" / "multiproduct-mode.lock"
 PRODUCT_IDS = ("btc5m_a_v2", "eth5m", "btc15m_le", "sol5m", "xrp5m", "bnb5m")
 PAPER_UNITS = (
-    "polyhustle-hft-paper.service",
-    "polyhustle-mixed-router.service",
+    # Six primary product workers.
     "polyhustle-product-btc5m-a.service",
     "polyhustle-product-eth5m.service",
     "polyhustle-product-btc15m-le.service",
     "polyhustle-product-sol5m.service",
     "polyhustle-product-xrp5m.service",
     "polyhustle-product-bnb5m.service",
+    # Shadow workers must stop during Live so they cannot consume the same
+    # market feed or write mixed-mode dashboard state.
+    "polyhustle-shadow-btc15m-le.service",
+    "polyhustle-shadow-sol5m.service",
+    "polyhustle-shadow-xrp5m.service",
+    "polyhustle-shadow-bnb5m.service",
 )
 
 def truthy(value: str | None) -> bool:
@@ -99,8 +104,22 @@ def emit(ok: bool, **extra: object) -> int:
     print(json.dumps({"ok": ok, **extra}, ensure_ascii=False, sort_keys=True))
     return 0 if ok else 1
 
-def preflight() -> tuple[bool, dict]:
-    result = run([str(ROOT / ".venv" / "bin" / "python"), "scripts/live_executor_preflight.py"], timeout=90)
+def preflight(overrides: dict[str, str] | None = None) -> tuple[bool, dict]:
+    # systemd keeps the dashboard's original EnvironmentFile values in its
+    # process environment. The mode switch writes new flags to .env, so pass
+    # those values explicitly to the preflight subprocess and avoid stale
+    # PAPER_ONLY=true masking the requested Live transition.
+    child_env = os.environ.copy()
+    if overrides:
+        child_env.update({str(k): str(v) for k, v in overrides.items()})
+    result = subprocess.run(
+        [str(ROOT / ".venv" / "bin" / "python"), "scripts/live_executor_preflight.py"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        timeout=90,
+        env=child_env,
+    )
     try:
         report = json.loads((result.stdout or "").strip().splitlines()[-1])
     except Exception:
@@ -144,12 +163,14 @@ def start_mode() -> int:
         "ETH_TRADING_ENABLED": "true" if "eth5m" in targets else "false",
         "LIVE_CANARY_PRODUCTS": ",".join(targets),
         "LIVE_CANARY_MAX_NOTIONAL_USD": "15",
+        "LIVE_CANARY_MAX_SHARES": "5",
+        "LIVE_CANARY_MAX_ORDERS": "1",
     }
     write_env(new_env)
-    ready, report = preflight()
+    ready, report = preflight(new_env)
     if not ready:
         write_env({k: old_env.get(k, "") for k in new_env})
-        return emit(False, code="LIVE_PREFLIGHT_FAILED", message="实盘门禁未通过，Paper 保持运行", missing=report.get("missing", []), checks=report.get("checks", {}), warnings=report.get("warnings", []), paper_workers_unchanged=True)
+        return emit(False, code="LIVE_PREFLIGHT_FAILED", message="实盘门禁未通过，Paper 保持运行", missing=report.get("missing", []), checks=report.get("checks", {}), warnings=report.get("warnings", []), geoblock=report.get("geoblock"), paper_workers_unchanged=True)
     try:
         stop_units(PAPER_UNITS)
         if not wait_state(PAPER_UNITS, False, 30):

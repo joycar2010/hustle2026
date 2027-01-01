@@ -126,22 +126,33 @@ def _response_order_id(resp: dict) -> Optional[str]:
     return resp.get("orderID") or resp.get("orderId") or resp.get("id")
 
 
-def _response_filled_size(resp: dict) -> float:
-    for key in ("makingAmount", "filled", "size"):
+def _response_amount(value: object, field: str) -> float:
+    amount = float(value)
+    # Raw CLOB making/taking amounts are fixed-point 6-decimal integers.
+    # py-clob-client may already normalize them, so retain small values.
+    if field in {"makingAmount", "takingAmount"} and abs(amount) >= 1000:
+        amount /= 1_000_000.0
+    return amount
+
+
+def _response_filled_size(resp: dict, *, side: str) -> float:
+    # BUY takingAmount is outcome shares. SELL makingAmount is outcome shares.
+    preferred = ("takingAmount", "filled", "size", "makingAmount") if side.upper() == "BUY" else ("makingAmount", "filled", "size", "takingAmount")
+    for key in preferred:
         val = resp.get(key)
         if val not in (None, ""):
             try:
-                return float(val)
+                return _response_amount(val, key)
             except (TypeError, ValueError):
                 pass
     return 0.0
 
 
-def _result_from_response(resp: dict, *, submitted: bool = True) -> OrderResult:
+def _result_from_response(resp: dict, *, side: str, submitted: bool = True) -> OrderResult:
     return OrderResult(
         order_id=_response_order_id(resp),
         status=str(resp.get("status") or "unknown"),
-        filled_size=_response_filled_size(resp),
+        filled_size=_response_filled_size(resp, side=side),
         error=resp.get("errorMsg") or None,
         submitted=submitted,
         ambiguous=False,
@@ -297,7 +308,7 @@ def place_buy_fok(
 
     resp = dict(resp)
     resp.setdefault("submitted_at", submitted_at)
-    return _result_from_response(resp)
+    return _result_from_response(resp, side="BUY")
 
 
 def place_buy_market_fok(
@@ -339,7 +350,7 @@ def place_buy_market_fok(
 
     resp = dict(resp)
     resp.setdefault("submitted_at", submitted_at)
-    return _result_from_response(resp)
+    return _result_from_response(resp, side="BUY")
 
 
 def place_sell_fok(
@@ -412,4 +423,4 @@ def _place_sell(
 
     resp = dict(resp)
     resp.setdefault("submitted_at", submitted_at)
-    return _result_from_response(resp)
+    return _result_from_response(resp, side="SELL")

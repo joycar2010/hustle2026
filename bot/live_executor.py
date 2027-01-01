@@ -1,4 +1,4 @@
-﻿"""Guarded live execution primitives.
+"""Guarded live execution primitives.
 
 This module keeps real-money execution behind explicit gates.  It is safe to
 import from the dashboard or a Paper worker because no network mutation is
@@ -131,6 +131,24 @@ def preflight(
         missing.append("LIVE_TRADING_ENABLED=true (or asset gate)")
     if not execution_enabled:
         missing.append("LIVE_EXECUTION_ENABLED=true")
+    # Keep every direct live launch within the approved canary. This is
+    # required only when live execution is being requested, so Paper remains
+    # usable without canary settings.
+    if live_enabled or execution_enabled or not paper_only:
+        try:
+            canary_shares = float(values.get("LIVE_CANARY_MAX_SHARES") or 0)
+        except (TypeError, ValueError):
+            canary_shares = 0.0
+        checks["live_canary_max_shares"] = 0 < canary_shares <= 5
+        if not checks["live_canary_max_shares"]:
+            missing.append("LIVE_CANARY_MAX_SHARES between 1 and 5")
+        try:
+            canary_orders = int(float(values.get("LIVE_CANARY_MAX_ORDERS") or 0))
+        except (TypeError, ValueError):
+            canary_orders = 0
+        checks["live_canary_max_orders"] = 0 < canary_orders <= 1
+        if not checks["live_canary_max_orders"]:
+            missing.append("LIVE_CANARY_MAX_ORDERS=1")
 
     # A Config object may be unavailable while an API process is booting.  Use
     # environment values when possible and still report a clear failure.
@@ -293,7 +311,14 @@ class WalletEnvelopeAdapter:
     def fetch_wallet_nonce(self) -> dict[str, Any]:
         if not self.api_key or not self.api_key_address: raise RuntimeError("Relayer credentials are missing")
         address = self.signer or self.api_key_address
-        response = self.session.get(f"{self.url}/v1/account/transactions/params", headers={"Accept":"application/json", "RELAYER_API_KEY":self.api_key, "RELAYER_API_KEY_ADDRESS":self.api_key_address}, params={"address":address,"type":"WALLET"}, timeout=20)
+        # Official Relayer v2 nonce endpoint. The legacy /v1/account/transactions/params endpoint is not the Builder SDK contract and may ignore the requested signer address.
+        response = self.session.get(
+            f"{self.url}/nonce",
+            headers={"Accept": "application/json", "RELAYER_API_KEY": self.api_key,
+                     "RELAYER_API_KEY_ADDRESS": self.api_key_address},
+            params={"address": address, "type": "WALLET"},
+            timeout=20,
+        )
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict) or str(payload.get("nonce","")).strip()=="": raise RuntimeError("Relayer nonce response is invalid")
@@ -376,6 +401,7 @@ class RelayerRedeemer:
         return WalletEnvelopeAdapter(env=self.env, session=self.session).builder_headers(envelope)
 
     def preflight(self, candidate: Optional[RedemptionCandidate] = None) -> dict[str, Any]:
+        submit_enabled = _yes(self.env.get("RELAYER_REDEEM_ENABLED")) and _yes(self.env.get("REDEEM_APPROVED"))
         result: dict[str, Any] = {
             "ready": False,
             "relayer_url": self.url,
@@ -383,8 +409,19 @@ class RelayerRedeemer:
             "api_key_address": bool(self.api_key_address),
             "ctf_address": bool(_address(self.ctf_address)),
             "candidate_buildable": None,
-            "submit_enabled": _yes(self.env.get("RELAYER_REDEEM_ENABLED")) and _yes(self.env.get("REDEEM_APPROVED")),
+            "nonce_ok": None,
+            "submit_enabled": submit_enabled,
         }
+        # The nonce lookup is read-only and verifies the official Relayer v2
+        # endpoint before any envelope can be submitted. It is intentionally
+        # skipped while redemption is disabled.
+        if submit_enabled and self.api_key and self.api_key_address:
+            try:
+                nonce = WalletEnvelopeAdapter(env=self.env, session=self.session).fetch_wallet_nonce()
+                result["nonce_ok"] = isinstance(nonce.get("nonce"), int)
+            except Exception as exc:
+                result["nonce_ok"] = False
+                result["nonce_error"] = str(exc)[:200]
         if candidate is not None:
             try:
                 self.build(candidate)
@@ -392,7 +429,7 @@ class RelayerRedeemer:
             except Exception as exc:
                 result["candidate_buildable"] = False
                 result["candidate_error"] = str(exc)[:200]
-        result["ready"] = bool(result["api_key_present"] and result["api_key_address"] and result["ctf_address"] and (result["candidate_buildable"] is not False))
+        result["ready"] = bool(result["api_key_present"] and result["api_key_address"] and result["ctf_address"] and result["submit_enabled"] and result["nonce_ok"] is not False and (result["candidate_buildable"] is not False))
         return result
 
     def submit(self, candidate: RedemptionCandidate, *, request_body: Optional[dict[str, Any]] = None) -> dict[str, Any]:

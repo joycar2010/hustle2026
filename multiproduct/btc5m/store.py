@@ -82,6 +82,21 @@ CREATE TABLE IF NOT EXISTS maker_sessions (
   dry_run INTEGER NOT NULL,
   status TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_ts REAL NOT NULL,
+  updated_ts REAL NOT NULL,
+  order_id TEXT NOT NULL UNIQUE,
+  market_slug TEXT NOT NULL,
+  condition_id TEXT NOT NULL,
+  side TEXT NOT NULL,
+  token_id TEXT NOT NULL,
+  requested_size REAL NOT NULL,
+  requested_price REAL NOT NULL,
+  fee_rate REAL NOT NULL DEFAULT 0,
+  strategy TEXT NOT NULL DEFAULT 'late_edge',
+  status TEXT NOT NULL DEFAULT 'pending'
+);
 """
 
 _POSITION_COLS = {
@@ -152,6 +167,48 @@ class Store:
         self.conn.execute(
             "INSERT INTO events(ts, kind, market_slug, payload) VALUES (?, ?, ?, ?)",
             (time.time(), kind, market_slug, json.dumps(payload, ensure_ascii=False)),
+        )
+        self.conn.commit()
+
+    def record_pending_order(
+        self, *, order_id: str, market_slug: str, condition_id: str,
+        side: str, token_id: str, requested_size: float,
+        requested_price: float, fee_rate: float = 0.0,
+        strategy: str = "late_edge",
+    ) -> None:
+        """Persist an accepted-but-not-yet-matched CLOB order."""
+        now = time.time()
+        self.conn.execute(
+            """
+            INSERT INTO pending_orders(
+              created_ts, updated_ts, order_id, market_slug, condition_id,
+              side, token_id, requested_size, requested_price, fee_rate,
+              strategy, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            ON CONFLICT(order_id) DO UPDATE SET updated_ts=excluded.updated_ts,
+              status='pending'
+            """,
+            (now, now, str(order_id), market_slug, condition_id, side, token_id,
+             float(requested_size), float(requested_price), float(fee_rate), strategy),
+        )
+        self.conn.commit()
+
+    def pending_orders(self) -> list[sqlite3.Row]:
+        return list(self.conn.execute(
+            "SELECT * FROM pending_orders WHERE status='pending' ORDER BY id"
+        ).fetchall())
+
+    def has_pending_condition(self, condition_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM pending_orders WHERE status='pending' AND condition_id=? LIMIT 1",
+            (str(condition_id),),
+        ).fetchone()
+        return row is not None
+
+    def remove_pending_order(self, order_id: str, *, status: str = "resolved") -> None:
+        self.conn.execute(
+            "UPDATE pending_orders SET status=?, updated_ts=? WHERE order_id=?",
+            (str(status), time.time(), str(order_id)),
         )
         self.conn.commit()
 
@@ -306,9 +363,41 @@ class Store:
     def open_rows(self) -> list[sqlite3.Row]:
         return list(
             self.conn.execute(
-                "SELECT * FROM positions WHERE status='open' ORDER BY id"
+                "SELECT * FROM positions WHERE status IN ('open', 'redeem_pending') ORDER BY id"
             ).fetchall()
         )
+
+    def mark_redeem_pending(
+        self,
+        position_id: int,
+        *,
+        exit_price: float,
+        pnl_usd: float,
+        fee_usd: float = 0.0,
+        pnl_net_usd: Optional[float] = None,
+    ) -> None:
+        """Persist resolution while a winning Live token awaits redemption.
+
+        Keeping the row in ``redeem_pending`` makes the next worker tick retry
+        the Relayer path instead of losing the position after a pre-submit or
+        transport failure.
+        """
+        net = pnl_usd - fee_usd if pnl_net_usd is None else pnl_net_usd
+        self.conn.execute(
+            """UPDATE positions
+               SET closed_ts=?, exit_price=?, pnl_usd=?, fee_usd=?, pnl_net_usd=?, status='redeem_pending'
+               WHERE id=? AND status IN ('open', 'redeem_pending')""",
+            (time.time(), exit_price, pnl_usd, fee_usd, net, position_id),
+        )
+        self.conn.commit()
+
+    def finalize_redeem(self, position_id: int) -> None:
+        """Close a locally resolved winner after the Relayer accepted redeem."""
+        self.conn.execute(
+            "UPDATE positions SET status='closed' WHERE id=? AND status='redeem_pending'",
+            (position_id,),
+        )
+        self.conn.commit()
 
     def close_position(
         self,

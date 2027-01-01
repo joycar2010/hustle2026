@@ -1,0 +1,9 @@
+host=43.161.254.224
+canonical_domain=https://poly.hustle2026.xyz
+mode=PAPER
+paper_only=true
+live_trading_enabled=false
+live_execution_enabled=false
+products=btc5m_a_v2,eth5m,btc15m_le,sol5m,xrp5m,bnb5m
+shadow_products=btc15m_le,sol5m,xrp5m,bnb5m
+verified_at=2027-01-01T10:50:17Z

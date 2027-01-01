@@ -109,10 +109,22 @@ class CapitalGuard:
         self.product_fraction = min(max(float(getattr(cfg, "product_exposure_fraction", os.getenv("PRODUCT_EXPOSURE_FRACTION", "0.10")) or .10), .01), .50)
         self.fee_slippage_buffer = max(float(getattr(cfg, "capital_fee_slippage_buffer", os.getenv("CAPITAL_FEE_SLIPPAGE_BUFFER", "0.03")) or .03), .0)
         self.min_shares = max(float(getattr(cfg, "capital_min_shares", os.getenv("CAPITAL_MIN_SHARES", "5")) or 5), 5.0)
-        # P3 remains fail-closed until an operator explicitly selects one
-        # product and a small notional for the live canary.
-        self.canary_product = os.getenv("LIVE_CANARY_PRODUCT", "").strip().lower()
+        # P3 remains fail-closed until an operator explicitly selects products
+        # and a small notional for the live canary. The plural variable is the
+        # canonical contract. Keep the singular form as a legacy fallback.
+        raw_canary_products = os.getenv("LIVE_CANARY_PRODUCTS", "")
+        parsed_canary_products = {
+            token.strip().lower()
+            for token in raw_canary_products.replace(chr(44), chr(32)).split()
+            if token.strip()
+        }
+        legacy_canary_product = os.getenv("LIVE_CANARY_PRODUCT", "").strip().lower()
+        if not parsed_canary_products and legacy_canary_product:
+            parsed_canary_products.add(legacy_canary_product)
+        self.canary_products = frozenset(parsed_canary_products)
+        self.canary_product = legacy_canary_product
         self.canary_max_notional = max(self._number(os.getenv("LIVE_CANARY_MAX_NOTIONAL_USD", "0")), 0.0)
+        self.canary_max_shares = max(self._number(os.getenv("LIVE_CANARY_MAX_SHARES", "0")), 0.0)
         self.lock_path = Path(os.getenv("CAPITAL_LOCK_PATH", "/tmp/polyhustle-capital.lock"))
         self.reservation_path = Path(os.getenv("CAPITAL_RESERVATION_PATH", "/tmp/polyhustle-capital-reservations.json"))
         self._cache: tuple[float, CapitalSnapshot] | None = None
@@ -239,10 +251,16 @@ class CapitalGuard:
             snapshot = self._wallet_snapshot()
             requested_shares = max(self._number(requested_shares), 0.0)
             price = max(self._number(price), 0.0)
-            if not self.canary_product or (self.canary_product and product_key.lower() != self.canary_product):
+            normalized_product = str(product_key).strip().lower()
+            if not self.canary_products or normalized_product not in self.canary_products:
                 return AllocationLease(False, requested_shares, 0.0, price, 0.0, "live canary is not authorized for this product", snapshot, self, "", lock)
             if self.canary_max_notional <= 0:
                 return AllocationLease(False, requested_shares, 0.0, price, 0.0, "live canary notional is not configured", snapshot, self, "", lock)
+            # A direct worker launch must remain bounded by the approved
+            # canary. Missing shares used to mean unlimited shares.
+            if self.canary_max_shares <= 0 or self.canary_max_shares > 5:
+                return AllocationLease(False, requested_shares, 0.0, price, 0.0, "LIVE_CANARY_MAX_SHARES must be between 1 and 5", snapshot, self, "", lock)
+            requested_shares = min(requested_shares, self.canary_max_shares)
             if price <= 0 or requested_shares < self.min_shares:
                 return AllocationLease(False, requested_shares, 0.0, price, 0.0, "minimum order is 5 shares", snapshot, self, "", lock)
             reservations = self._load_reservations()

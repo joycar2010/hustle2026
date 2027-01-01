@@ -16,7 +16,7 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 PAPER_BANKROLL = float(os.getenv("PAPER_BANKROLL_USD", "200"))
 
 PRODUCTS: tuple[dict[str, Any], ...] = (
-    {"product_id": "btc5m_a_v2", "label": "BTC5M A-late-edge-v2", "asset": "BTC", "series": "btc-up-or-down-5m", "db": "paper_btc5m_a_v2.db", "service": "polyhustle-hft-paper.service"},
+    {"product_id": "btc5m_a_v2", "label": "BTC5M A-late-edge-v2", "asset": "BTC", "series": "btc-up-or-down-5m", "db": "paper_btc5m_a_v2.db", "service": "polyhustle-product-btc5m-a.service"},
     {"product_id": "eth5m", "label": "ETH5M", "asset": "ETH", "series": "eth-up-or-down-5m", "db": "paper_eth5m.db", "service": "polyhustle-product-eth5m.service"},
     {"product_id": "btc15m_le", "label": "BTC15M LE", "asset": "BTC", "series": "btc-up-or-down-15m", "db": "paper_btc15m.db", "service": "polyhustle-product-btc15m-le.service"},
     {"product_id": "sol5m", "label": "SOL5M", "asset": "SOL", "series": "sol-up-or-down-5m", "db": "paper_sol5m.db", "service": "polyhustle-product-sol5m.service"},
@@ -326,6 +326,22 @@ def snapshot() -> dict[str, Any]:
 
         paper = decorate(paper_data, running=paper_running, lane="paper")
         live = decorate(live_data, running=live_running, lane="live")
+        # P3 shadow lanes are isolated from the active Paper aggregate.  They
+        # are exposed for comparison only and can never enable Live routing.
+        shadow_service = {
+            "btc15m_le": "polyhustle-shadow-btc15m-le.service",
+            "sol5m": "polyhustle-shadow-sol5m.service",
+            "xrp5m": "polyhustle-shadow-xrp5m.service",
+            "bnb5m": "polyhustle-shadow-bnb5m.service",
+        }.get(product_id)
+        shadow = None
+        if shadow_service:
+            shadow_path = DATA_DIR / f"shadow_{product_id}.db"
+            shadow_data = _read_db(shadow_path)
+            shadow = decorate(shadow_data, running=_active(shadow_service), lane="paper_shadow")
+            shadow["shadow"] = True
+            shadow["baseline_db"] = profile["db"]
+            shadow["db"] = shadow_path.name
         paper["paper_enabled"] = bool(controls.get("paper_enabled", True))
         paper["live_enabled"] = bool(controls.get("live_enabled", False))
         paper["config"] = dict(controls)
@@ -336,6 +352,8 @@ def snapshot() -> dict[str, Any]:
         # ``live`` is explicit so the browser never has to infer a source from
         # the global mode or accidentally mix Paper rows into Live details.
         paper["live"] = live
+        if shadow is not None:
+            paper["shadow"] = shadow
         rows.append(paper)
 
         for lane, data, running in (("paper", paper, paper_running), ("live", live, live_running)):

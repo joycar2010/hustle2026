@@ -70,6 +70,11 @@ def _is_polyauto_instance() -> bool:
 
 
 LIVE_SERVICE_IDS = ("BTC", "ETH", "WEATHER", "SPORTS")
+# Polymarket documents these jurisdictions as frontend close-only while the CLOB API remains available.
+# The actual authenticated CLOB POST from this deployment returned HTTP 403
+# for JP. Keep blocked responses fail-closed even where documentation labels a
+# frontend-only restriction.
+API_ALLOWED_FRONTEND_RESTRICTED = set()
 
 
 def _control_env_values() -> dict[str, str]:
@@ -140,11 +145,25 @@ def _live_process_status_base() -> dict[str, bool]:
             return subprocess.run(["systemctl", "is-active", "--quiet", unit], timeout=2).returncode == 0
         except Exception:
             return False
+    # Include the isolated multi-product Paper units as well as legacy/live
+    # units. Previously /api/state reported ETH as stopped even while its
+    # product worker was active because this helper only knew the legacy live
+    # template unit.
+    btc_units = (
+        "polyhustle-live@btc5m_a_v2.service",
+        "polyhustle-live@btc15m_le.service",
+        "polyhustle-product-btc5m-a.service",
+        "polyhustle-product-btc15m-le.service",
+    )
+    eth_units = (
+        "polyhustle-live@eth5m.service",
+        "polyhustle-product-eth5m.service",
+    )
     return {
         "BTC": (_pid_alive(ROOT / "bot_btc.pid") or _pid_alive(ROOT / "bot.pid")
-                or unit_active("polyhustle-live@btc5m_a_v2.service")
-                or unit_active("polyhustle-live@btc15m_le.service")),
-        "ETH": (_pid_alive(ROOT / "bot_eth.pid") or unit_active("polyhustle-live@eth5m.service")),
+                or any(unit_active(unit) for unit in btc_units)),
+        "ETH": (_pid_alive(ROOT / "bot_eth.pid")
+                or any(unit_active(unit) for unit in eth_units)),
     }
 
 
@@ -558,6 +577,16 @@ def _write_polymarket_env(payload: PolymarketSettingsPayload) -> None:
 
 
 # In-memory rolling state, refreshed by background tasks.
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn_background(coro: Any) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
 _state: dict[str, Any] = {
     "ts": 0.0,
     "market": None,           # LiveMarket as dict
@@ -1640,6 +1669,10 @@ async def poll_bot_running_loop():
             asset_running["BTC"] = asset_running["BTC"] or any(subprocess.run(["systemctl", "is-active", "--quiet", u], timeout=2).returncode == 0 for u in ("polyhustle-live@btc5m_a_v2.service", "polyhustle-live@btc15m_le.service"))
             asset_running["ETH"] = asset_running["ETH"] or subprocess.run(["systemctl", "is-active", "--quiet", "polyhustle-live@eth5m.service"], timeout=2).returncode == 0
             running = True
+        if paper_running:
+            asset_running["BTC"] = asset_running["BTC"] or any(subprocess.run(["systemctl", "is-active", "--quiet", u], timeout=2).returncode == 0 for u in ("polyhustle-product-btc5m-a.service", "polyhustle-product-btc15m-le.service"))
+            asset_running["ETH"] = asset_running["ETH"] or subprocess.run(["systemctl", "is-active", "--quiet", "polyhustle-product-eth5m.service"], timeout=2).returncode == 0
+            running = True
         if pid_path.exists():
             try:
                 pid = int(pid_path.read_text().strip())
@@ -1697,6 +1730,30 @@ def _live_readiness() -> dict[str, Any]:
         env = _control_env_values()
         report = preflight(cfg, env=env).as_dict()
         report["redeem"] = RelayerRedeemer(env=env).preflight()
+        try:
+            geo_response = requests.get("https://polymarket.com/api/geoblock", timeout=8)
+            geo_payload = geo_response.json() if geo_response.ok else {}
+            geo = {"reachable": bool(geo_response.ok), "blocked": bool(geo_payload.get("blocked")),
+                   "country": geo_payload.get("country"), "region": geo_payload.get("region"),
+                   "ip": geo_payload.get("ip")}
+        except Exception as geo_exc:
+            geo = {"reachable": False, "blocked": None, "error": str(geo_exc)[:160]}
+        country = str(geo.get("country") or "").upper()
+        frontend_only = bool(geo.get("blocked") is True and country in API_ALLOWED_FRONTEND_RESTRICTED)
+        api_restricted = bool(geo.get("blocked") is True and not frontend_only)
+        geo["frontend_restricted"] = frontend_only
+        geo["api_restricted"] = api_restricted
+        report["geoblock"] = geo
+        if api_restricted:
+            report.setdefault("checks", {})["polymarket_geoblock"] = False
+            report.setdefault("missing", []).append("Polymarket CLOB API permits this IP")
+            report["ok"] = False
+        elif geo.get("reachable") is True:
+            report.setdefault("checks", {})["polymarket_geoblock"] = True
+            if frontend_only:
+                report.setdefault("warnings", []).append(
+                    f"Polymarket frontend is close-only in {country}; official CLOB API is not restricted"
+                )
         builder_ready = all(str(env.get(k) or "").strip() for k in ("BUILDER_API_KEY", "BUILDER_SECRET", "BUILDER_PASSPHRASE"))
         report.setdefault("checks", {})["builder_credentials"] = builder_ready
         if not builder_ready:
@@ -1923,21 +1980,26 @@ async def ensure_utf8_json(request: Request, call_next):
 
 @app.on_event("startup")
 async def _startup():
-    asyncio.create_task(poll_market_loop())
-    asyncio.create_task(poll_eth_market_loop())
-    asyncio.create_task(poll_book_loop())
-    asyncio.create_task(poll_eth_book_loop())
-    asyncio.create_task(poll_btc_signal_loop())
-    asyncio.create_task(poll_eth_signal_loop())
-    asyncio.create_task(poll_positions_loop())
-    asyncio.create_task(poll_balance_loop())
-    asyncio.create_task(poll_weather_loop())
-    asyncio.create_task(poll_sports_loop())
-    asyncio.create_task(poll_bot_running_loop())
-    asyncio.create_task(poll_resolution_loop())
+    for poller in (
+        poll_market_loop(), poll_eth_market_loop(), poll_book_loop(),
+        poll_eth_book_loop(), poll_btc_signal_loop(), poll_eth_signal_loop(),
+        poll_positions_loop(), poll_balance_loop(), poll_weather_loop(),
+        poll_sports_loop(), poll_bot_running_loop(), poll_resolution_loop(),
+    ):
+        _spawn_background(poller)
     # Warm the funding cache in the background so the modal can render the
     # latest allow-listed history immediately over WebSocket.
     _start_funding_refresh()
+
+
+@app.on_event("shutdown")
+async def _shutdown():
+    tasks = list(_BACKGROUND_TASKS)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _BACKGROUND_TASKS.clear()
 
 
 @app.get("/api/health")

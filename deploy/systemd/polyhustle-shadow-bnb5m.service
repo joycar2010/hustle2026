@@ -1,0 +1,22 @@
+# /etc/systemd/system/polyhustle-shadow-bnb5m.service
+[Unit]
+Description=PolyHustle bnb5m Paper shadow comparison worker
+After=network-online.target polyhustle-hft-dashboard.service
+Wants=network-online.target
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/polyhustle-hft/multiproduct
+EnvironmentFile=/home/ubuntu/polyhustle-hft/.env
+Environment=PYTHONPATH=/home/ubuntu/polyhustle-hft/multiproduct
+Environment=LIVE_TRADING_ENABLED=false
+Environment=PAPER_ONLY=true
+Environment=PAPER_SHADOW=true
+Environment=PRODUCT_KEY=bnb5m
+Environment=MODE=late_edge
+ExecStart=/home/ubuntu/polyhustle-hft/run_product_worker.sh bnb5m
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target
