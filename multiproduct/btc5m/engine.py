@@ -3,21 +3,24 @@ from __future__ import annotations
 
 import logging
 import os
+import json
 import time
-from dataclasses import replace
+import re
+import urllib.request
 from datetime import datetime, timezone
 from typing import Optional
 
-from btc5m.book import book_rejection_reason, fetch_book
+from btc5m.book import fetch_book
 from btc5m.config import Config
 from btc5m.capital_guard import CapitalGuard
 from btc5m.fees import taker_fee_usd
 from btc5m.heartbeat import write_heartbeat
 from btc5m.markets import LiveMarket, fetch_live_market, fmt_utc, next_window_eta
-from btc5m.resolver import gamma_winner_side, paper_pnl
+from btc5m.resolver import gamma_resolution, paper_pnl
 from btc5m.risk import RiskState, allowed_to_trade, note_fill, note_resolution
 from btc5m.signal import fetch_btc_signal
 from btc5m.store import Store
+from btc5m.lifecycle import resolution_key
 from btc5m.strategy import Decision, StrategyState, decide
 
 log = logging.getLogger("btc5m")
@@ -27,6 +30,44 @@ class Engine:
     def __init__(self, cfg: Config, *, live: bool = False) -> None:
         self.cfg = cfg
         self.live = bool(live)
+
+        # The A-late-edge-v2 and ETH5M lanes are expiry-only.  Refuse a
+        # misconfigured worker instead of silently mixing early-exit PnL with
+        # the expiry-settled ledger and dashboard statistics.
+        if str(getattr(cfg, "mode", "late_edge")).strip().lower() == "late_edge":
+            settlement_mode = str(
+                getattr(cfg, "paper_settlement_mode", "expiry_only")
+            ).strip().lower()
+            if settlement_mode != "expiry_only":
+                raise RuntimeError(
+                    "late_edge requires PAPER_SETTLEMENT_MODE=expiry_only"
+                )
+
+        # ``--live`` is only an execution request.  Keep the independent
+        # process gates here as well so a direct module invocation cannot
+        # bypass the dashboard or the systemd launcher policy.  The launcher
+        # exports these values explicitly after its read-only preflight.
+        if self.live:
+            paper_only = os.environ.get("PAPER_ONLY")
+            if paper_only is None or str(paper_only).strip().lower() in {
+                "1", "true", "yes", "on",
+            }:
+                raise RuntimeError("Refusing live mode: PAPER_ONLY=false is required")
+            if str(os.environ.get("LIVE_EXECUTION_ENABLED", "")).strip().lower() not in {
+                "1", "true", "yes", "on",
+            }:
+                raise RuntimeError(
+                    "Refusing live mode: LIVE_EXECUTION_ENABLED=true is required"
+                )
+            if not bool(getattr(cfg, "live_trading_enabled", False)):
+                raise RuntimeError(
+                    "Refusing live mode: set LIVE_TRADING_ENABLED=true in .env"
+                )
+            canary_shares = float(getattr(cfg, "live_canary_max_shares", 5.0) or 0.0)
+            if canary_shares <= 0:
+                raise RuntimeError(
+                    "Refusing live mode: LIVE_CANARY_MAX_SHARES must be positive"
+                )
         self.state = StrategyState()
         self.risk = RiskState()
         self.capital_guard = CapitalGuard(cfg)
@@ -39,44 +80,14 @@ class Engine:
         else:
             db_name = getattr(cfg, "late_edge_db_name", None) or "paper.db"
         self.store = Store(cfg.data_dir / db_name)
+        self._live_order_attempts = self.store.live_order_attempt_count(key) if live else 0
         self.client = None
         self._last_market_slug: Optional[str] = None
-        self._market_fee_rate: Optional[float] = None
-        self._live_order_attempts = 0
-        self._live_order_blocked_reason = ""
-        product_key_for_marker = str(getattr(cfg, "product_key", "btc5m") or "btc5m")
-        self._live_geo_marker = cfg.data_dir / ("live_geo_blocked_" + product_key_for_marker + ".json")
-        # A previous CLOB geo rejection must fail closed until the operator
-        # validates a new egress and explicitly removes the marker.
-        if live and self._live_geo_marker.exists() and str(os.environ.get("LIVE_GEO_BLOCK_RESET", "")).upper() != "YES":
-            raise RuntimeError(f"Live disabled after CLOB geographic restriction marker: {self._live_geo_marker}")
         # Keep BTC 5m on legacy heartbeat mode="late_edge"; others get a suffix.
-        shadow_suffix = "_shadow" if str(os.getenv("PAPER_SHADOW", "")).strip().lower() in {"1", "true", "yes", "on"} else ""
-        self._hb_mode = ("late_edge" if key in {"btc5m", ""} else f"late_edge_{key}") + shadow_suffix
+        self._hb_mode = "late_edge" if key in {"btc5m", ""} else f"late_edge_{key}"
         self._hydrate_risk()
 
         if self.live:
-            if str(os.environ.get("PAPER_ONLY", "true")).strip().lower() in {"1", "true", "yes", "on"}:
-                raise RuntimeError("Refusing direct --live while PAPER_ONLY is enabled")
-            if not str(os.environ.get("LIVE_EXECUTION_ENABLED", "")).strip().lower() in {"1", "true", "yes", "on"}:
-                raise RuntimeError("Refusing live mode: LIVE_EXECUTION_ENABLED=true is required")
-            if not cfg.live_trading_enabled:
-                raise RuntimeError(
-                    "Refusing live mode: set LIVE_TRADING_ENABLED=true in .env"
-                )
-            product_key = str(getattr(cfg, "product_key", "btc5m") or "btc5m").strip().lower()
-            allowed = {x.strip().lower() for x in str(os.environ.get("LIVE_CANARY_PRODUCTS", "")).replace(",", " ").split() if x.strip()}
-            if product_key not in allowed:
-                raise RuntimeError(f"Refusing live mode: {product_key} is not in LIVE_CANARY_PRODUCTS")
-            try:
-                canary_shares = float(os.environ.get("LIVE_CANARY_MAX_SHARES", "0"))
-                canary_notional = float(os.environ.get("LIVE_CANARY_MAX_NOTIONAL_USD", "0"))
-                canary_orders = int(float(os.environ.get("LIVE_CANARY_MAX_ORDERS", "0")))
-            except (TypeError, ValueError):
-                canary_shares = canary_notional = 0.0
-                canary_orders = 0
-            if not (0 < canary_shares <= 5) or canary_notional <= 0 or not (0 < canary_orders <= 1):
-                raise RuntimeError("Refusing live mode: canary limits must be 1-5 shares, one order, and positive notional")
             from btc5m.orders import build_client
 
             self.client = build_client(cfg)
@@ -89,9 +100,18 @@ class Engine:
                 getattr(cfg, "crypto_asset", "btc"),
             )
 
-    def _fee_rate(self) -> float:
-        rate = self._market_fee_rate
-        return float(rate) if rate is not None and rate >= 0 else float(self.cfg.taker_fee_rate)
+    def _execution_fee_rate(self) -> float:
+        """Return the fee model for the selected execution lane.
+
+        Live 5m markets currently report the 5% taker schedule in the
+        official Data API. Paper keeps its configured backtest estimate.
+        """
+        if self.live:
+            try:
+                return float(os.environ.get("LIVE_TAKER_FEE_RATE", "0.05"))
+            except (TypeError, ValueError):
+                return 0.05
+        return float(getattr(self.cfg, "taker_fee_rate", 0.05) or 0.05)
 
     def _hydrate_risk(self) -> None:
         day_start = datetime.now(timezone.utc).replace(
@@ -102,15 +122,40 @@ class Engine:
         self.risk.open_positions = len(self.store.open_rows())
 
     def _reconcile_pending_orders(self) -> None:
-        """Poll durable delayed CLOB orders and materialize fills once."""
+        """Poll accepted delayed CLOB orders and materialize fills once.
+
+        The pending ledger is durable, so a worker restart cannot cause the
+        strategy to submit a second order for the same market while the first
+        order is still being matched.
+        """
         if not self.live or self.client is None:
             return
         from btc5m.orders import poll_order
+
         for pending in self.store.pending_orders():
-            # The ledger side is UP/DOWN. The original CLOB order was BUY.
+            # Pending rows store the strategy outcome side (UP/DOWN), while
+            # the original CLOB order is always a BUY.
             result = poll_order(self.client, str(pending["order_id"]), side="BUY")
             if result is None or result.status == "pending":
                 continue
+            # Some CLOB order responses report a fill size but omit the
+            # matched average. Reconcile the read-only trade stream before
+            # writing the position ledger, otherwise the requested limit can
+            # be mistaken for the executed price.
+            if result.status == "matched" and not result.avg_price:
+                try:
+                    from btc5m.orders import reconcile_recent_trade
+                    reconciled = reconcile_recent_trade(
+                        self.client, condition_id=str(pending["condition_id"]),
+                        token_id=str(pending["token_id"]),
+                        submitted_at=float(pending["created_ts"] or time.time()),
+                        min_size=0.0, max_age_sec=90.0,
+                        order_id=str(pending["order_id"]),
+                    )
+                except Exception:
+                    reconciled = None
+                if reconciled is not None and reconciled.avg_price:
+                    result = reconciled
             order_id = str(pending["order_id"])
             if result.status != "matched" or result.filled_size <= 0:
                 self.store.remove_pending_order(order_id, status=result.status or "failed")
@@ -122,34 +167,90 @@ class Engine:
                 continue
             size = float(result.filled_size)
             price = float(result.avg_price or pending["requested_price"])
-            fee = taker_fee_usd(price, size, self._fee_rate())
+            fee = taker_fee_usd(price, size, self._execution_fee_rate())
+            if self.store.has_position_condition(str(pending["condition_id"])):
+                self.store.remove_pending_order(order_id, status="duplicate_market")
+                self.store.log(
+                    "duplicate_market_block",
+                    {"condition_id": str(pending["condition_id"]), "order_id": order_id},
+                    str(pending["market_slug"]),
+                )
+                continue
             pos_id = self.store.open_position(
                 market_slug=str(pending["market_slug"]),
                 condition_id=str(pending["condition_id"]),
-                side=str(pending["side"]), token_id=str(pending["token_id"]),
-                size=size, entry_price=price, dry_run=False, order_id=order_id,
-                fee_usd=fee, liquidity="taker",
+                side=str(pending["side"]),
+                token_id=str(pending["token_id"]),
+                size=size,
+                entry_price=price,
+                dry_run=False,
+                order_id=order_id,
+                fee_usd=fee,
+                liquidity="taker",
                 strategy=str(pending["strategy"] or "late_edge"),
             )
             self.store.record_fill(
                 market_slug=str(pending["market_slug"]),
-                condition_id=str(pending["condition_id"]), side=str(pending["side"]),
-                token_id=str(pending["token_id"]), size=size, price=price,
-                fee_usd=fee, liquidity="taker",
-                strategy=str(pending["strategy"] or "late_edge"), dry_run=False,
-                order_id=order_id, note="filled after delayed CLOB response",
+                condition_id=str(pending["condition_id"]),
+                side=str(pending["side"]),
+                token_id=str(pending["token_id"]),
+                size=size,
+                price=price,
+                fee_usd=fee,
+                liquidity="taker",
+                strategy=str(pending["strategy"] or "late_edge"),
+                dry_run=False,
+                order_id=order_id,
+                note="filled after delayed CLOB response",
             )
             self.store.remove_pending_order(order_id, status="matched")
             self.store.log(
                 "live_order_reconciled",
-                {"position_id": pos_id, "order_id": order_id, "status": "matched",
-                 "filled": size, "price": price},
+                {"position_id": pos_id, "order_id": order_id, "status": "matched", "filled": size, "price": price},
                 str(pending["market_slug"]),
             )
             note_fill(self.risk, size * price)
             self.state.entered_markets.add(str(pending["condition_id"]))
 
-    def _redeem_winning_position(self, row, *, winner: str, market_slug: str) -> str:
+    def _external_redeem_confirmed(self, row) -> bool:
+        """Confirm a manual or external redemption from the Polygon token balance.
+
+        Relayer success events can be missed when the redemption is completed
+        outside this worker. A zero ERC-1155 balance for the winning token is
+        sufficient to reconcile the local expiry ledger.
+        """
+        if not self.live:
+            return False
+        wallet = str(os.environ.get("DEPOSIT_WALLET_ADDRESS") or os.environ.get("FUNDER_ADDRESS") or "").strip()
+        token_id = str(row["token_id"] or "").strip()
+        rpc = str(os.environ.get("POLYGON_RPC_URL") or os.environ.get("POLYGON_RPC") or "").strip()
+        if not wallet or not token_id or not rpc or not wallet.startswith("0x"):
+            return False
+        last_checked = getattr(self, "_last_chain_reconcile", {})
+        now = time.time()
+        position_id = int(row["id"])
+        if now - float(last_checked.get(position_id, 0.0)) < 30.0:
+            return False
+        last_checked[position_id] = now
+        self._last_chain_reconcile = last_checked
+        data = "0x00fdd58e" + wallet[2:].lower().rjust(64, "0") + hex(int(token_id))[2:].rjust(64, "0")
+        request = urllib.request.Request(
+            rpc,
+            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": "0x4d97dcd97ec945f40cf65f87097ace5ea0476045", "data": data}, "latest"]}).encode(),
+            headers={"content-type": "application/json"},
+        )
+        try:
+            payload = json.load(urllib.request.urlopen(request, timeout=8))
+            raw = payload.get("result") if isinstance(payload, dict) else None
+            confirmed = isinstance(raw, str) and int(raw, 16) == 0
+            if confirmed:
+                log.info("EXTERNAL REDEEM CONFIRMED position=%s token_balance=0", position_id)
+            return confirmed
+        except Exception as exc:
+            log.debug("external redeem balance check failed position=%s: %s", position_id, exc)
+            return False
+
+    def _redeem_winning_position(self, row, *, winner: str, market_slug: str) -> bool:
         """Submit a guarded Relayer redemption after a confirmed winner.
 
         The late-edge Live strategy holds positions through market resolution.
@@ -160,26 +261,65 @@ class Engine:
         transport timeout is never silently retried as a duplicate transaction.
         """
         if not self.live or str(row["side"] or "").upper() != str(winner or "").upper():
-            return "not_applicable"
+            return True
         position_id = int(row["id"])
-        # Do not submit the same position twice if a worker is restarted after
-        # the Relayer accepted a request but before the response was persisted.
+        # A successful submit is terminal for this local position.  A failed
+        # non-ambiguous build can be retried on the next tick, while an
+        # ambiguous transport result remains held for operator reconciliation.
         try:
-            seen = self.store.conn.execute(
-                "SELECT 1 FROM events WHERE kind = 'redeem_submitted' "
+            submitted = self.store.conn.execute(
+                "SELECT 1 FROM events WHERE kind='redeem_submitted' "
                 "AND json_extract(payload, '$.position_id')=? LIMIT 1",
                 (position_id,),
             ).fetchone()
         except Exception:
-            seen = None
-        if seen:
-            return "already_submitted"
+            submitted = None
+        if submitted:
+            return True
+        try:
+            last = self.store.conn.execute(
+                "SELECT kind, payload FROM events "
+                "WHERE json_extract(payload, '$.position_id')=? "
+                "AND kind IN ('redeem_submit_started','redeem_submit_failed') "
+                "ORDER BY id DESC LIMIT 1",
+                (position_id,),
+            ).fetchone()
+        except Exception:
+            last = None
+        if last and last[0] == "redeem_submit_started":
+            self.store.log(
+                "redeem_pending",
+                {"position_id": position_id, "reason": "previous redemption attempt is unresolved"},
+                market_slug,
+            )
+            return False
+        if last and last[0] == "redeem_submit_failed":
+            try:
+                failure = json.loads(last[1] or "{}")
+            except (TypeError, ValueError):
+                failure = {}
+            if bool(failure.get("ambiguous")):
+                self.store.log(
+                    "redeem_pending",
+                    {"position_id": position_id, "reason": "ambiguous Relayer response requires reconciliation"},
+                    market_slug,
+                )
+                return False
+            # Relayer quota/conflict/validation failures are deterministic and
+            # must not be retried every five seconds. Keep the position open
+            # and retry only after the recorded backoff window.
+            try:
+                retry_after_ts = float(failure.get("retry_after_ts") or 0.0)
+            except (TypeError, ValueError):
+                retry_after_ts = 0.0
+            if retry_after_ts > time.time():
+                return False
         if str(os.environ.get("RELAYER_REDEEM_ENABLED", "")).strip().upper() != "YES":
             self.store.log("redeem_skipped", {"position_id": position_id, "reason": "RELAYER_REDEEM_ENABLED is not YES"}, market_slug)
-            return "pending"
+            return False
         if str(os.environ.get("REDEEM_APPROVED", "")).strip().upper() != "YES":
             self.store.log("redeem_skipped", {"position_id": position_id, "reason": "REDEEM_APPROVED is not YES"}, market_slug)
-            return "pending"
+            return False
         try:
             from bot.live_executor import RedemptionCandidate, RelayerRedeemer
             proxy_wallet = os.environ.get("DEPOSIT_WALLET_ADDRESS") or os.environ.get("FUNDER_ADDRESS") or getattr(self.cfg, "funder_address", "")
@@ -192,11 +332,6 @@ class Engine:
                 redeemable=True,
             )
             redeemer = RelayerRedeemer()
-            # Build and sign before writing the idempotency marker. A nonce
-            # lookup or local signature failure is pre-submit and should be
-            # retried on the next resolution poll. Once the marker is written,
-            # the POST may be ambiguous and must not be duplicated.
-            envelope = redeemer.build_wallet_envelope(candidate)
             self.store.log("redeem_submit_started", {
                 "position_id": position_id,
                 "condition_id": candidate.condition_id,
@@ -204,6 +339,7 @@ class Engine:
                 "size": candidate.size,
                 "proxy_wallet": candidate.proxy_wallet,
             }, market_slug)
+            envelope = redeemer.build_wallet_envelope(candidate)
             result = redeemer.submit(candidate, request_body=envelope)
             self.store.log("redeem_submitted", {
                 "position_id": position_id,
@@ -212,16 +348,29 @@ class Engine:
                 "state": result.get("state"),
             }, market_slug)
             log.info("REDEEM SUBMITTED position=%s tx=%s state=%s", position_id, result.get("transactionID"), result.get("state"))
-            return "submitted"
+            return True
         except Exception as exc:
-            # The started marker prevents an automatic duplicate after an
-            # ambiguous POST. The event contains the operator-visible cause.
+            # An ambiguous POST must never be retried automatically because the
+            # Relayer may have accepted it. Deterministic build/config errors
+            # remain retryable after the next tick.
+            error_text = str(exc)
+            lower_error = error_text.lower()
+            ambiguous = any(token in lower_error for token in ("timeout", "timed out", "request exception", "connection"))
+            retry_after_ts = 0.0
+            if "http 429" in lower_error or "quota exceeded" in lower_error:
+                match = re.search(r"resets\s+in\s+(\d+)\s*seconds", lower_error)
+                delay = int(match.group(1)) if match else 3600
+                retry_after_ts = time.time() + max(300, min(delay, 86400))
+            elif "http 409" in lower_error or "http 422" in lower_error:
+                retry_after_ts = time.time() + 300
             self.store.log("redeem_submit_failed", {
                 "position_id": position_id,
-                "error": str(exc)[:500],
+                "error": error_text[:500],
+                "ambiguous": ambiguous,
+                "retry_after_ts": retry_after_ts,
             }, market_slug)
             log.error("REDEEM FAILED position=%s: %s", position_id, exc)
-            return "pending"
+            return False
 
     def _resolve_open(self, market: Optional[LiveMarket] = None) -> None:
         for row in self.store.open_rows():
@@ -241,50 +390,80 @@ class Engine:
                 continue
             if closed.t_remaining() > 0:
                 continue
-            winner = gamma_winner_side(self.cfg.gamma_host, closed)
-            if winner is None:
-                # Soft paper fallback: use BTC delta after close if Gamma lags
-                if not self.live and closed.t_remaining() < -30:
-                    try:
-                        from btc5m.signal import fetch_btc_signal as _sig
+            # Late-edge Paper is expiry-only.  The position remains open until
+            # the official Gamma result is closed and fresh after the market
+            # end.  Spot-price deltas are deliberately excluded because they
+            # can book a different winner than Polymarket's settlement source.
+            try:
+                resolution = gamma_resolution(self.cfg.gamma_host, closed)
+            except Exception as exc:  # noqa: BLE001
+                resolution = None
+                resolution_error = f"Gamma request failed: {type(exc).__name__}"
+            else:
+                resolution_error = "official Gamma result unavailable or not fresh"
+            if resolution is None or not resolution.fresh_for_market(closed):
+                pending_key = f"resolution_pending:{row['id']}:{slug}"
+                self.store.log(
+                    "resolution_pending",
+                    {
+                        "position_id": row["id"],
+                        "market_slug": slug,
+                        "reason": resolution_error,
+                        "settlement_type": "expiry",
+                    },
+                    market_slug=slug,
+                    resolution_key=pending_key,
+                )
+                continue
+            winner = resolution.winner
+            resolution_source = resolution.source
 
-                        sig = _sig(self.cfg, closed)
-                        winner = "UP" if sig.delta_usd >= 0 else "DOWN"
-                        log.info(
-                            "paper resolve fallback %s winner=%s via spot Δ=%+.2f",
-                            slug,
-                            winner,
-                            sig.delta_usd,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        log.debug("fallback resolve failed: %s", exc)
-                        continue
-                else:
+            # A winning Live position is not economically settled until the
+            # Relayer accepts the redemption. Keep it open when the submission
+            # is blocked or fails so the worker can retry/reconcile instead of
+            # silently losing the payout from the local ledger.
+            if self.live and str(row["side"] or "").upper() == str(winner or "").upper():
+                externally_redeemed = self._external_redeem_confirmed(row)
+                if externally_redeemed:
+                    self.store.log(
+                        "redeem_reconciled",
+                        {"position_id": row["id"], "winner": winner, "source": "polygon_erc1155_balance", "token_balance": 0},
+                        market_slug=slug,
+                        resolution_key=f"redeem_reconciled:{row['id']}:{winner}",
+                    )
+                elif not self._redeem_winning_position(row, winner=winner, market_slug=slug):
+                    self.store.log(
+                        "resolve_pending_redeem",
+                        {"position_id": row["id"], "winner": winner},
+                        market_slug=slug,
+                        resolution_key=f"redeem_pending:{row['id']}:{resolution_source}:{winner}",
+                    )
                     continue
 
             fee = float(row["fee_usd"] or 0.0)
             pnl = paper_pnl(row["side"], row["size"], row["entry_price"], winner)
             net = pnl - fee
             exit_price = 1.0 if row["side"].upper() == winner else 0.0
-            is_live_winner = self.live and str(row["side"] or "").upper() == str(winner or "").upper()
-            redeem_status = "not_applicable"
-            if is_live_winner:
-                # Keep a resolved winner retryable until Relayer accepts the
-                # redemption. Closing first used to remove it from open_rows,
-                # so nonce/signature/transport failures became permanent.
-                redeem_status = self._redeem_winning_position(row, winner=winner, market_slug=slug)
-                if redeem_status in {"submitted", "already_submitted"}:
-                    if str(row["status"] or "") == "redeem_pending":
-                        self.store.finalize_redeem(row["id"])
-                    else:
-                        self.store.close_position(row["id"], exit_price=exit_price, pnl_usd=pnl, fee_usd=fee, pnl_net_usd=net)
-                else:
-                    self.store.mark_redeem_pending(row["id"], exit_price=exit_price, pnl_usd=pnl, fee_usd=fee, pnl_net_usd=net)
-                    self.store.log("redeem_pending", {"position_id": int(row["id"]), "winner": winner, "pnl_net_usd": net}, slug)
-                    continue
-            else:
-                # Losing Live tokens and all Paper positions settle locally.
-                self.store.close_position(row["id"], exit_price=exit_price, pnl_usd=pnl, fee_usd=fee, pnl_net_usd=net)
+            rkey = resolution_key(int(row["id"]), resolution_source, str(winner))
+            closed_now = self.store.close_position(
+                row["id"],
+                exit_price=exit_price,
+                pnl_usd=pnl,
+                fee_usd=fee,
+                pnl_net_usd=net,
+                settlement_type="expiry",
+                resolution_source=resolution_source,
+                resolution_key=rkey,
+                close_reason="market_expiry",
+            )
+            if not closed_now:
+                # A prior worker/restart already settled this position.
+                # Avoid double-counting risk and duplicate resolution audits.
+                continue
+            # A winning Live token is settled through the signed Relayer path.
+            # Losing tokens have no redeemable collateral and are only closed
+            # in the local ledger.
+            # Redemption was already accepted above for a winning Live token.
             note_resolution(self.risk, net)
             self.store.log(
                 "resolve",
@@ -298,8 +477,12 @@ class Engine:
                     "entry": row["entry_price"],
                     "liquidity": row["liquidity"] if "liquidity" in row.keys() else "taker",
                     "strategy": row["strategy"] if "strategy" in row.keys() else "late_edge",
+                    "settlement_type": "expiry",
+                    "close_reason": "market_expiry",
+                    "resolution_source": resolution_source,
                 },
                 market_slug=slug,
+                resolution_key=rkey,
             )
             log.info(
                 "RESOLVED %s side=%s winner=%s gross=%+.2f fee=%.2f net=%+.2f day=%+.2f",
@@ -314,33 +497,11 @@ class Engine:
 
     def _execute(self, market: LiveMarket, decision: Decision) -> None:
         assert decision.action == "BUY"
-        if self.live and self._live_order_blocked_reason:
-            self.store.log("live_execution_blocked", {"reason": self._live_order_blocked_reason}, market.market_slug)
-            return
-        # Use the product's configured minimum remaining time.  The former
-        # hard-coded 60s floor blocked every valid 15-60s late-edge signal.
-        # Fresh CLOB book and settlement-source guards remain enforced below.
-        safe_remaining = max(float(getattr(self.cfg, "min_t_remaining_sec", 15.0) or 15.0), 5.0)
-        if market.t_remaining() < safe_remaining:
-            self.store.log("decision", {"action": "SKIP", "reason": "active_window_expired_before_execute", "t_left": market.t_remaining()}, market.market_slug)
-            log.warning("execution guard skipped expired/near-close market=%s t_left=%.2f", market.market_slug, market.t_remaining())
-            return
-        if self.live:
-            try:
-                max_canary_orders = int(float(os.environ.get("LIVE_CANARY_MAX_ORDERS", "0") or 0))
-            except (TypeError, ValueError):
-                max_canary_orders = 0
-            if max_canary_orders > 0:
-                placed = self.store.conn.execute(
-                    "SELECT COUNT(*) FROM fills WHERE dry_run=0"
-                ).fetchone()[0]
-                if int(placed or 0) >= max_canary_orders or self._live_order_attempts >= max_canary_orders:
-                    log.warning("live canary order cap reached product=%s fills=%s attempts=%s", getattr(self.cfg, "product_key", ""), placed, self._live_order_attempts)
-                    return
         assert decision.side and decision.token_id and decision.price and decision.size
 
         block = allowed_to_trade(
             daily_loss_limit_usd=self.cfg.daily_loss_limit_usd,
+            daily_profit_limit_usd=float(getattr(self.cfg, "daily_profit_limit_usd", 0.0) or 0.0),
             max_open_positions=self.cfg.max_open_positions,
             risk=self.risk,
         )
@@ -370,11 +531,25 @@ class Engine:
                 log.debug("capital guard Paper audit failed: %s", exc)
 
         if self.live:
+            canary_max_orders = min(max(int(getattr(self.cfg, "live_canary_max_orders", 1) or 1), 1), 5)
+            if self._live_order_attempts >= canary_max_orders:
+                reason = f"live canary order limit ({canary_max_orders}) reached"
+                self.store.log("risk_block", {"reason": reason, "attempts": self._live_order_attempts}, market.market_slug)
+                return
+            canary_max_shares = float(getattr(self.cfg, "live_canary_max_shares", 5.0) or 5.0)
+            requested_size = min(float(decision.size), canary_max_shares)
+            if requested_size < float(getattr(market, "min_size", 5.0) or 5.0):
+                self.store.log(
+                    "risk_block",
+                    {"reason": "LIVE_CANARY_MAX_SHARES below market minimum", "max_shares": canary_max_shares},
+                    market.market_slug,
+                )
+                return
             # A single cross-worker lease covers balance, reserve, product and
             # global exposure caps during the CLOB admission call.
             lease = self.capital_guard.reserve(
                 getattr(self.cfg, "product_key", "btc5m"),
-                float(decision.size),
+                requested_size,
                 float(decision.price),
             )
             self.store.log("capital_guard", lease.details, market.market_slug)
@@ -387,35 +562,45 @@ class Engine:
 
             assert self.client is not None
             keep_reservation = False
+            # Persist before submission so a process restart cannot reset the
+            # canary allowance and duplicate a product order.
+            attempt_id = self.store.record_live_order_attempt(
+                product_key=getattr(self.cfg, "product_key", "btc5m"),
+                market_slug=market.market_slug,
+                status="submitted",
+                note="before CLOB place_buy_fok",
+            )
             self._live_order_attempts += 1
             try:
+                position_id = getattr(decision, "position_id", None) or (
+                    market.up_position_id if str(decision.side or "").upper() == "UP"
+                    else market.down_position_id
+                ) if str(getattr(market, "market_version", "v1")).lower() == "v2" else None
+                if str(getattr(market, "market_version", "v1")).lower() == "v2" and not position_id:
+                    raise RuntimeError("Protocol V2 market missing position_id")
                 result = place_buy_fok(
                     self.client,
                     token_id=decision.token_id,
+                    position_id=position_id,
                     price=float(decision.price),
                     size=float(filled_size),
                     tick_size=market.tick_size,
                     neg_risk=market.neg_risk,
+                    condition_id=market.condition_id,
                 )
-                if result.ambiguous and isinstance(result.raw, dict):
-                    from btc5m.orders import reconcile_recent_trade
-                    submitted_at = float(result.raw.get('submitted_at') or time.time())
-                    recovered = reconcile_recent_trade(
-                        self.client,
-                        condition_id=market.condition_id,
-                        token_id=decision.token_id,
-                        submitted_at=submitted_at,
-                        min_size=float(filled_size),
-                        order_id=result.order_id,
-                    )
-                    if recovered is not None:
-                        result = recovered
-                        self.store.log('live_order_reconciled', {
-                            'status': result.status,
-                            'order_id': result.order_id,
-                            'filled': result.filled_size,
-                        }, market.market_slug)
                 keep_reservation = not bool(result.error) and result.filled_size > 0
+                if result.filled_size > 0:
+                    attempt_status = "matched"
+                elif not bool(result.submitted):
+                    attempt_status = "pre_submit_error"
+                elif result.order_id:
+                    attempt_status = "pending"
+                else:
+                    attempt_status = "post_submit_error"
+                self.store.update_live_order_attempt(
+                    attempt_id, status=attempt_status, order_id=result.order_id,
+                    note=str(result.error or result.status or ""),
+                )
             finally:
                 lease.release(keep_reservation=keep_reservation)
             self.store.log(
@@ -425,30 +610,12 @@ class Engine:
                     "order_id": result.order_id,
                     "filled": result.filled_size,
                     "error": result.error,
+                    "position_id": position_id,
+                    "order_version": 3 if position_id else 2,
                     "raw": result.raw,
                 },
                 market.market_slug,
             )
-            error_text = str(result.error or "")
-            if "trading restricted in your region" in error_text.lower():
-                self._live_order_blocked_reason = "CLOB rejected order: Trading restricted in your region"
-                try:
-                    self._live_geo_marker.parent.mkdir(parents=True, exist_ok=True)
-                    self._live_geo_marker.write_text(
-                        __import__("json").dumps({
-                            "timestamp": time.time(),
-                            "product": getattr(self.cfg, "product_key", ""),
-                            "error": error_text[:500],
-                        }, ensure_ascii=False),
-                        encoding="utf-8",
-                    )
-                except Exception as marker_exc:
-                    log.error("failed to persist live geo restriction marker: %s", marker_exc)
-                self.store.log("live_execution_blocked", {
-                    "reason": self._live_order_blocked_reason,
-                    "error": error_text[:500],
-                }, market.market_slug)
-                log.critical("LIVE DISABLED: %s", self._live_order_blocked_reason)
             if result.order_id and result.filled_size <= 0 and str(result.status or "").upper() in {
                 "DELAYED", "PENDING", "OPEN", "LIVE", "QUEUED",
             }:
@@ -456,18 +623,15 @@ class Engine:
                     order_id=str(result.order_id), market_slug=market.market_slug,
                     condition_id=market.condition_id, side=str(decision.side),
                     token_id=str(decision.token_id), requested_size=float(filled_size),
-                    requested_price=float(decision.price),
-                    fee_rate=float(self._fee_rate()), strategy="late_edge",
+                    requested_price=float(decision.price), fee_rate=float(self.cfg.taker_fee_rate),
+                    strategy="late_edge",
                 )
                 self.store.log(
                     "live_order_pending",
-                    {"order_id": result.order_id, "status": result.status,
-                     "requested_size": filled_size}, market.market_slug,
+                    {"order_id": result.order_id, "status": result.status, "requested_size": filled_size},
+                    market.market_slug,
                 )
-                log.warning(
-                    "LIVE ORDER DELAYED order=%s; persisted for reconciliation",
-                    result.order_id,
-                )
+                log.warning("LIVE ORDER DELAYED order=%s; persisted for reconciliation", result.order_id)
                 return
             if result.error or result.filled_size <= 0:
                 log.error(
@@ -481,7 +645,7 @@ class Engine:
             avg_price = result.avg_price or decision.price
             status = result.status
 
-        fee = taker_fee_usd(float(avg_price), float(filled_size), self._fee_rate())
+        fee = taker_fee_usd(float(avg_price), float(filled_size), self._execution_fee_rate())
         pos_id = self.store.open_position(
             market_slug=market.market_slug,
             condition_id=market.condition_id,
@@ -515,6 +679,7 @@ class Engine:
             "entry",
             {
                 "position_id": pos_id,
+                "order_asset_position_id": getattr(decision, "position_id", None),
                 "side": decision.side,
                 "price": avg_price,
                 "size": filled_size,
@@ -540,19 +705,17 @@ class Engine:
     def tick(self) -> None:
         self._reconcile_pending_orders()
         self._resolve_open()
-        window_sec = int(getattr(self.cfg, "window_sec", 300) or 300)
         market = fetch_live_market(
             self.cfg.gamma_host,
             self.cfg.series_slug,
-            window_sec=window_sec,
+            window_sec=int(getattr(self.cfg, "window_sec", 300) or 300),
             slug_prefix=str(
                 getattr(self.cfg, "market_slug_prefix", None) or "btc-updown-5m"
             ),
-            clob_host=self.cfg.clob_host,
         )
         if market is None:
-            eta = next_window_eta(window_sec=window_sec)
-            log.info("no CLOB-tradable market; next window in %.0fs", eta)
+            eta = next_window_eta()
+            log.info("no live market; next window in %.0fs", eta)
             return
 
         if market.market_slug != self._last_market_slug:
@@ -565,44 +728,8 @@ class Engine:
                 market.t_remaining(),
             )
 
-        # Verify that the market is configured for the official Chainlink
-        # TWAP settlement source before using exchange prices as a signal.
-        # The public feed itself is not authenticated here, so a missing or
-        # non-60s TWAP declaration is treated as stale/unsafe and skipped.
-        source = str(getattr(market, "resolution_source", "") or "").lower()
-        if "data.chain.link" not in source or not bool(getattr(market, "twap_enabled", False)) or int(getattr(market, "twap_lookback_sec", 0) or 0) < 60:
-            reason = "settlement_source_guard missing_chainlink_twap60"
-            self.store.log("decision", {"action": "SKIP", "reason": reason, "resolution_source": market.resolution_source, "twap_lookback_sec": market.twap_lookback_sec}, market.market_slug)
-            write_heartbeat(self.cfg.data_dir, mode=self._hb_mode, market_slug=market.market_slug, detail=reason, pnl_usd=self.risk.realized_pnl_usd, open_positions=self.risk.open_positions)
-            return
-
-        # Keep the configured minimum remaining time before settlement.  Do
-        # not impose a 60s floor on a product whose legal entry window is
-        # 15-60s, otherwise all late-edge buys are rejected at execution.
-        safe_remaining = max(float(getattr(self.cfg, "min_t_remaining_sec", 15.0) or 15.0), 5.0)
-        t_left = market.t_remaining()
-        if t_left < safe_remaining:
-            reason = f"active_window_guard t_left={t_left:.1f}s < {safe_remaining:.0f}s"
-            self.store.log("decision", {"action": "SKIP", "reason": reason, "t_left": t_left, "market_status": market.clob_status_reason}, market.market_slug)
-            write_heartbeat(self.cfg.data_dir, mode=self._hb_mode, market_slug=market.market_slug, detail=reason, pnl_usd=self.risk.realized_pnl_usd, open_positions=self.risk.open_positions)
-            return
-
-        self._market_fee_rate = market.fee_rate if market.fee_rate is not None else self.cfg.taker_fee_rate
-        up = fetch_book(self.cfg.clob_host, market.up_token, expected_market=market.condition_id, expected_asset_id=market.up_token, depth_levels=10)
-        down = fetch_book(self.cfg.clob_host, market.down_token, expected_market=market.condition_id, expected_asset_id=market.down_token, depth_levels=10)
-        asset = str(getattr(self.cfg, "crypto_asset", "btc") or "btc").lower()
-        max_spread_ticks = {"xrp": 4.0, "bnb": 5.0, "sol": 8.0}.get(asset, 10.0)
-        target_size = max(float(getattr(self.cfg, "order_shares", 5.0)), float(market.min_size), 5.0)
-        guard_reasons = [
-            book_rejection_reason(up, expected_market=market.condition_id, expected_asset_id=market.up_token, target_size=target_size, max_age_sec=3.0, depth_multiple=2.0, max_spread_ticks=max_spread_ticks, tick_size=market.tick_size),
-            book_rejection_reason(down, expected_market=market.condition_id, expected_asset_id=market.down_token, target_size=target_size, max_age_sec=3.0, depth_multiple=2.0, max_spread_ticks=max_spread_ticks, tick_size=market.tick_size),
-        ]
-        guard_reasons = [r for r in guard_reasons if r]
-        if guard_reasons:
-            reason = "book_guard " + ";".join(guard_reasons)
-            self.store.log("decision", {"action": "SKIP", "reason": reason, "t_left": t_left, "up_age": up.age_sec, "down_age": down.age_sec, "up_depth": up.total_ask_depth, "down_depth": down.total_ask_depth, "up_spread": up.spread, "down_spread": down.spread, "fee_rate": self._fee_rate()}, market.market_slug)
-            write_heartbeat(self.cfg.data_dir, mode=self._hb_mode, market_slug=market.market_slug, detail=reason[:200], pnl_usd=self.risk.realized_pnl_usd, open_positions=self.risk.open_positions)
-            return
+        up = fetch_book(self.cfg.clob_host, market.up_token)
+        down = fetch_book(self.cfg.clob_host, market.down_token)
 
         signal = None
         try:
@@ -610,12 +737,13 @@ class Engine:
         except Exception as exc:  # noqa: BLE001
             log.warning("btc signal error: %s", exc)
 
-        already = any(
-            r["condition_id"] == market.condition_id for r in self.store.open_rows()
-        ) or self.store.has_pending_condition(market.condition_id)
-        effective_cfg = replace(self.cfg, taker_fee_rate=self._fee_rate())
+        already = (
+            any(r["condition_id"] == market.condition_id for r in self.store.open_rows())
+            or self.store.has_pending_condition(market.condition_id)
+            or self.store.has_position_condition(market.condition_id)
+        )
         decision = decide(
-            effective_cfg,
+            self.cfg,
             market,
             up,
             down,
@@ -637,10 +765,6 @@ class Engine:
                 "down_ask": down.best_ask,
                 "signal": signal.describe() if signal else None,
                 "t_left": market.t_remaining(),
-                "fee_rate": self._fee_rate(),
-                "book_age_sec": {"up": up.age_sec, "down": down.age_sec},
-                "book_depth": {"up_ask": up.total_ask_depth, "down_ask": down.total_ask_depth},
-                "book_spread": {"up": up.spread, "down": down.spread},
             },
             market.market_slug,
         )

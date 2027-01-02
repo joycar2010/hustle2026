@@ -1,18 +1,18 @@
-# /etc/systemd/system/polyhustle-hft-dashboard.service
 [Unit]
 Description=XustlePoly HFT isolated Paper Dashboard
 After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
-User=ubuntu
-WorkingDirectory=/home/ubuntu/polyhustle-hft
-EnvironmentFile=/home/ubuntu/polyhustle-hft/.env
-Environment=PYTHONPATH=/home/ubuntu/polyhustle-hft
+User=ec2-user
+WorkingDirectory=/home/ec2-user/polyhustle-hft
+EnvironmentFile=/home/ec2-user/polyhustle-hft/.env
+Environment=PYTHONPATH=/home/ec2-user/polyhustle-hft
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/home/ubuntu/polyhustle-hft/.venv/bin/uvicorn server.dashboard:app --host 127.0.0.1 --port 8897
+ExecStart=/home/ec2-user/polyhustle-hft/.venv/bin/uvicorn server.dashboard:app --host 127.0.0.1 --port 8897
 Restart=always
 RestartSec=5
+TimeoutStopSec=10
 NoNewPrivileges=false
 [Install]
 WantedBy=multi-user.target

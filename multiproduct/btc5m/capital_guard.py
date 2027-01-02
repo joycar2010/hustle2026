@@ -123,8 +123,12 @@ class CapitalGuard:
             parsed_canary_products.add(legacy_canary_product)
         self.canary_products = frozenset(parsed_canary_products)
         self.canary_product = legacy_canary_product
-        self.canary_max_notional = max(self._number(os.getenv("LIVE_CANARY_MAX_NOTIONAL_USD", "0")), 0.0)
-        self.canary_max_shares = max(self._number(os.getenv("LIVE_CANARY_MAX_SHARES", "0")), 0.0)
+        env_paper_only = str(os.getenv("PAPER_ONLY", "true")).strip().lower() in {"1", "true", "yes", "on"}
+        live_context = not env_paper_only and str(os.getenv("LIVE_EXECUTION_ENABLED", "false")).strip().lower() in {"1", "true", "yes", "on"}
+        configured_notional = self._number(getattr(cfg, "live_max_notional_usd", 0.0))
+        configured_shares = self._number(getattr(cfg, "live_max_shares", 0.0))
+        self.canary_max_notional = max(configured_notional if live_context and configured_notional > 0 else self._number(os.getenv("LIVE_CANARY_MAX_NOTIONAL_USD", "0")), 0.0)
+        self.canary_max_shares = max(configured_shares if live_context and configured_shares > 0 else self._number(os.getenv("LIVE_CANARY_MAX_SHARES", "0")), 0.0)
         self.lock_path = Path(os.getenv("CAPITAL_LOCK_PATH", "/tmp/polyhustle-capital.lock"))
         self.reservation_path = Path(os.getenv("CAPITAL_RESERVATION_PATH", "/tmp/polyhustle-capital-reservations.json"))
         self._cache: tuple[float, CapitalSnapshot] | None = None

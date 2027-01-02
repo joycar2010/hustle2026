@@ -51,7 +51,8 @@ class RiskState:
 def allowed_to_trade(
     *,
     daily_loss_limit_usd: float,
-    max_open_positions: int,
+    daily_profit_limit_usd: float = 0.0,
+    max_open_positions: int = 1,
     risk: RiskState,
 ) -> Optional[str]:
     risk.roll_day()
@@ -62,6 +63,13 @@ def allowed_to_trade(
         risk.halt_reason = (
             f"daily loss limit hit pnl={risk.realized_pnl_usd:.2f} "
             f"limit=-{abs(daily_loss_limit_usd):.2f}"
+        )
+        return risk.halt_reason
+    if daily_profit_limit_usd > 0 and risk.realized_pnl_usd >= abs(daily_profit_limit_usd):
+        risk.halted = True
+        risk.halt_reason = (
+            f"daily profit limit hit pnl={risk.realized_pnl_usd:.2f} "
+            f"limit=+{abs(daily_profit_limit_usd):.2f}"
         )
         return risk.halt_reason
     if risk.open_positions >= max_open_positions:

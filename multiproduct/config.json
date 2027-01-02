@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": 1798736105.079666,
+  "updated_at": 1798886296.4596848,
   "products": {
     "btc5m_a_v2": {
       "paper_enabled": true,
@@ -8,7 +8,13 @@
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,
       "daily_profit_fraction": 0.07,
-      "capital_base_usd": 282.24
+      "capital_base_usd": 282.24,
+      "live_order_amount_usd": 5.0,
+      "live_daily_loss_fraction": 0.015,
+      "live_daily_profit_fraction": 0.03,
+      "live_max_orders": 1,
+      "live_max_shares": 5.0,
+      "live_max_notional_usd": 5.0
     },
     "eth5m": {
       "paper_enabled": true,
@@ -16,7 +22,13 @@
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,
       "daily_profit_fraction": 0.07,
-      "capital_base_usd": 282.24
+      "capital_base_usd": 282.24,
+      "live_order_amount_usd": 5.0,
+      "live_daily_loss_fraction": 0.015,
+      "live_daily_profit_fraction": 0.03,
+      "live_max_orders": 1,
+      "live_max_shares": 5.0,
+      "live_max_notional_usd": 5.0
     },
     "btc15m_le": {
       "paper_enabled": true,
@@ -24,7 +36,13 @@
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,
       "daily_profit_fraction": 0.07,
-      "capital_base_usd": 282.24
+      "capital_base_usd": 282.24,
+      "live_order_amount_usd": 5.0,
+      "live_daily_loss_fraction": 0.015,
+      "live_daily_profit_fraction": 0.03,
+      "live_max_orders": 1,
+      "live_max_shares": 5.0,
+      "live_max_notional_usd": 5.0
     },
     "sol5m": {
       "paper_enabled": true,
@@ -32,7 +50,13 @@
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,
       "daily_profit_fraction": 0.07,
-      "capital_base_usd": 282.24
+      "capital_base_usd": 282.24,
+      "live_order_amount_usd": 5.0,
+      "live_daily_loss_fraction": 0.015,
+      "live_daily_profit_fraction": 0.03,
+      "live_max_orders": 1,
+      "live_max_shares": 5.0,
+      "live_max_notional_usd": 5.0
     },
     "xrp5m": {
       "paper_enabled": true,
@@ -40,7 +64,13 @@
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,
       "daily_profit_fraction": 0.07,
-      "capital_base_usd": 282.24
+      "capital_base_usd": 282.24,
+      "live_order_amount_usd": 5.0,
+      "live_daily_loss_fraction": 0.015,
+      "live_daily_profit_fraction": 0.03,
+      "live_max_orders": 1,
+      "live_max_shares": 5.0,
+      "live_max_notional_usd": 5.0
     },
     "bnb5m": {
       "paper_enabled": true,
@@ -48,7 +78,13 @@
       "order_amount_usd": 15.0,
       "daily_loss_fraction": 0.01,
       "daily_profit_fraction": 0.07,
-      "capital_base_usd": 282.24
+      "capital_base_usd": 282.24,
+      "live_order_amount_usd": 5.0,
+      "live_daily_loss_fraction": 0.015,
+      "live_daily_profit_fraction": 0.03,
+      "live_max_orders": 1,
+      "live_max_shares": 5.0,
+      "live_max_notional_usd": 5.0
     }
   }
 }

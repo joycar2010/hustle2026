@@ -20,7 +20,7 @@ def summarize(path):
  return {'decisions':decisions,'entries':entries,'closed':closed,'wins':wins,'win_rate':(wins/closed if closed else None),'gross_pnl':gross,'fees':fees,'net_pnl':net,'skip_reasons':reasons}
 
 def main():
- ap=argparse.ArgumentParser(); ap.add_argument('--root',default='/home/ubuntu/polyhustle-hft'); args=ap.parse_args(); root=Path(args.root)
+ ap=argparse.ArgumentParser(); ap.add_argument('--root',default='/home/ec2-user/polyhustle-hft'); args=ap.parse_args(); root=Path(args.root)
  pairs={'btc15m_le':('paper_btc15m.db','shadow_btc15m_le.db'),'sol5m':('paper_sol5m.db','shadow_sol5m.db'),'xrp5m':('paper_xrp5m.db','shadow_xrp5m.db'),'bnb5m':('paper_bnb5m.db','shadow_bnb5m.db')}
  out={'generated_at':time.time(),'products':{}}
  for key,(base,shadow) in pairs.items(): out['products'][key]={'baseline':summarize(root/'multiproduct/data'/base),'shadow':summarize(root/'multiproduct/data'/shadow)}

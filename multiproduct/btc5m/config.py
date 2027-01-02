@@ -85,6 +85,7 @@ class Config:
     opening_gap_enabled: bool
     opening_gap_window_sec: float
     opening_gap_min_bp: float
+    late_calibration_required: bool
 
     order_shares: float
     max_order_usd: float
@@ -162,6 +163,16 @@ class Config:
     odds_api_key: str
 
     data_dir: Path
+    # Optional controls are at the end to keep direct test fixtures and
+    # third-party Config constructors backward compatible.
+    daily_profit_limit_usd: float = 0.0
+    live_canary_max_orders: int = 1
+    live_canary_max_shares: float = 5.0
+    live_canary_max_notional_usd: float = 15.0
+    # Late-edge Paper positions are held through the market end and settled
+    # from the official resolution source.  Early SELL/stop/reversal exits are
+    # intentionally unavailable for this lane.
+    paper_settlement_mode: str = "expiry_only"
 
 
 def load(*, series: str | None = None) -> Config:
@@ -202,7 +213,7 @@ def load(*, series: str | None = None) -> Config:
         high_ask_threshold=_float("HIGH_ASK_THRESHOLD", 0.80),
         min_net_edge=_float("MIN_NET_EDGE", 0.08),
         min_net_edge_high=_float("MIN_NET_EDGE_HIGH", 0.12),
-        taker_fee_rate=_float("TAKER_FEE_RATE", 0.05),
+        taker_fee_rate=_float("TAKER_FEE_RATE", 0.07),
         confirm_checks=max(_int("CONFIRM_CHECKS", 3), 1),
         confirm_checks_high=max(_int("CONFIRM_CHECKS_HIGH", 5), 1),
         poll_interval_sec=max(_float("POLL_INTERVAL_SEC", 1.0), 0.2),
@@ -222,14 +233,20 @@ def load(*, series: str | None = None) -> Config:
         opening_gap_enabled=_bool("OPENING_GAP_ENABLED", True),
         opening_gap_window_sec=_float("OPENING_GAP_WINDOW_SEC", 60.0),
         opening_gap_min_bp=_float("OPENING_GAP_MIN_BP", 5.0),
+        late_calibration_required=_bool("LATE_CALIBRATION_REQUIRED", False),
         order_shares=max(_float("ORDER_SHARES", 10.0), 5.0),
         max_order_usd=_float("MAX_ORDER_USD", 15.0),
         size_scale_enabled=_bool("SIZE_SCALE_ENABLED", True),
         size_scale_ref_ask=_float("SIZE_SCALE_REF_ASK", 0.75),
         daily_loss_limit_usd=_float("DAILY_LOSS_LIMIT_USD", 40.0),
+        daily_profit_limit_usd=max(_float("DAILY_PROFIT_LIMIT_USD", 0.0), 0.0),
         max_open_positions=max(_int("MAX_OPEN_POSITIONS", 1), 1),
         paper_bankroll_usd=_float("PAPER_BANKROLL_USD", 200.0),
         live_trading_enabled=_bool("LIVE_TRADING_ENABLED", False),
+        live_canary_max_orders=min(max(_int("LIVE_CANARY_MAX_ORDERS", 1), 1), 5),
+        live_canary_max_shares=5.0,
+        live_canary_max_notional_usd=max(_float("LIVE_CANARY_MAX_NOTIONAL_USD", 15.0), 0.01),
+        paper_settlement_mode=(os.getenv("PAPER_SETTLEMENT_MODE", "expiry_only").strip().lower() or "expiry_only"),
         capital_reserve_fraction=min(max(_float("CAPITAL_RESERVE_FRACTION", 0.20), 0.0), 0.80),
         global_exposure_fraction=min(max(_float("GLOBAL_EXPOSURE_FRACTION", 0.30), 0.01), 0.90),
         product_exposure_fraction=min(max(_float("PRODUCT_EXPOSURE_FRACTION", 0.10), 0.01), 0.50),
@@ -304,13 +321,32 @@ def load(*, series: str | None = None) -> Config:
         if isinstance(values, dict):
             from dataclasses import replace
             capital = max(float(values.get("capital_base_usd", cfg.paper_bankroll_usd)), 1.0)
-            order_amount = max(float(values.get("order_amount_usd", cfg.max_order_usd)), 1.0)
-            daily_loss_fraction = max(float(values.get("daily_loss_fraction", cfg.daily_loss_limit_usd / capital)), 0.001)
+            paper_order_amount = max(float(values.get("order_amount_usd", cfg.max_order_usd)), 1.0)
+            paper_loss_fraction = max(float(values.get("daily_loss_fraction", cfg.daily_loss_limit_usd / capital)), 0.001)
+            paper_profit_fraction = max(float(values.get("daily_profit_fraction", 0.0)), 0.0)
+            # A Live worker consumes the explicitly named live controls.  The
+            # mode remains fail-closed unless all independent env gates pass.
+            live_lane = (
+                not _bool("PAPER_ONLY", True)
+                and _bool("LIVE_TRADING_ENABLED", False)
+                and _bool("LIVE_EXECUTION_ENABLED", False)
+            )
+            live_order_amount = max(float(values.get("live_order_amount_usd", paper_order_amount)), 1.0)
+            live_capital = max(float(values.get("live_capital_base_usd", capital)), 1.0)
+            live_loss_fraction = max(float(values.get("live_daily_loss_fraction", paper_loss_fraction)), 0.001)
+            live_profit_fraction = max(float(values.get("live_daily_profit_fraction", paper_profit_fraction)), 0.0)
+            live_orders = min(max(int(float(values.get("live_max_orders", cfg.live_canary_max_orders))), 1), 5)
+            live_notional = max(float(values.get("live_max_notional_usd", cfg.live_canary_max_notional_usd)), 0.01)
             cfg = replace(
                 cfg,
-                max_order_usd=order_amount,
-                paper_bankroll_usd=capital,
-                daily_loss_limit_usd=capital * daily_loss_fraction,
+                max_order_usd=live_order_amount if live_lane else paper_order_amount,
+                paper_bankroll_usd=live_capital if live_lane else capital,
+                daily_loss_limit_usd=(live_capital * live_loss_fraction) if live_lane else (capital * paper_loss_fraction),
+                daily_profit_limit_usd=(live_capital * live_profit_fraction) if live_lane else (capital * paper_profit_fraction),
+                max_open_positions=live_orders if live_lane else cfg.max_open_positions,
+                live_canary_max_orders=live_orders,
+                live_canary_max_shares=5.0,
+                live_canary_max_notional_usd=live_notional,
             )
     except (FileNotFoundError, OSError, ValueError, TypeError):
         pass

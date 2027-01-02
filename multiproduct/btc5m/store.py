@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS events (
   ts REAL NOT NULL,
   kind TEXT NOT NULL,
   market_slug TEXT,
-  payload TEXT NOT NULL
+  payload TEXT NOT NULL,
+  resolution_key TEXT
 );
 CREATE TABLE IF NOT EXISTS positions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +35,13 @@ CREATE TABLE IF NOT EXISTS positions (
   strategy TEXT DEFAULT 'late_edge',
   dry_run INTEGER NOT NULL,
   order_id TEXT,
-  status TEXT NOT NULL
+  status TEXT NOT NULL,
+  lifecycle_phase TEXT NOT NULL DEFAULT 'open',
+  settlement_type TEXT NOT NULL DEFAULT 'expiry',
+  resolution_source TEXT,
+  resolution_key TEXT,
+  resolved_ts REAL,
+  close_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS fills (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +104,15 @@ CREATE TABLE IF NOT EXISTS pending_orders (
   strategy TEXT NOT NULL DEFAULT 'late_edge',
   status TEXT NOT NULL DEFAULT 'pending'
 );
+CREATE TABLE IF NOT EXISTS live_order_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  product_key TEXT NOT NULL,
+  market_slug TEXT NOT NULL,
+  status TEXT NOT NULL,
+  order_id TEXT,
+  note TEXT
+);
 """
 
 _POSITION_COLS = {
@@ -104,6 +120,12 @@ _POSITION_COLS = {
     "pnl_net_usd": "REAL",
     "liquidity": "TEXT DEFAULT 'taker'",
     "strategy": "TEXT DEFAULT 'late_edge'",
+    "lifecycle_phase": "TEXT NOT NULL DEFAULT 'open'",
+    "settlement_type": "TEXT NOT NULL DEFAULT 'expiry'",
+    "resolution_source": "TEXT",
+    "resolution_key": "TEXT",
+    "resolved_ts": "REAL",
+    "close_reason": "TEXT",
 }
 
 _FILL_COLS = {
@@ -141,6 +163,16 @@ class Store:
         self.conn.commit()
 
     def _migrate(self) -> None:
+        event_existing = {
+            row[1]
+            for row in self.conn.execute("PRAGMA table_info(events)").fetchall()
+        }
+        if "resolution_key" not in event_existing:
+            self.conn.execute("ALTER TABLE events ADD COLUMN resolution_key TEXT")
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_resolution_key "
+            "ON events(resolution_key) WHERE resolution_key IS NOT NULL"
+        )
         existing = {
             row[1]
             for row in self.conn.execute("PRAGMA table_info(positions)").fetchall()
@@ -148,6 +180,17 @@ class Store:
         for col, decl in _POSITION_COLS.items():
             if col not in existing:
                 self.conn.execute(f"ALTER TABLE positions ADD COLUMN {col} {decl}")
+        # Backfill legacy ledgers without changing their financial values.
+        # Paper rows that were already closed represent expiry settlement in
+        # the late-edge engine.  Live rows keep the generic closed phase until
+        # the redemption lifecycle is recorded by the live worker.
+        self.conn.execute(
+            "UPDATE positions SET settlement_type=COALESCE(NULLIF(settlement_type,''),'expiry')"
+        )
+        self.conn.execute(
+            "UPDATE positions SET lifecycle_phase=CASE WHEN dry_run=1 THEN 'paper_closed' ELSE 'closed' END "
+            "WHERE status='closed' AND (lifecycle_phase IS NULL OR lifecycle_phase='open')"
+        )
         fill_existing = {
             row[1]
             for row in self.conn.execute("PRAGMA table_info(fills)").fetchall()
@@ -163,20 +206,97 @@ class Store:
             if col not in maker_existing:
                 self.conn.execute(f"ALTER TABLE maker_sessions ADD COLUMN {col} {decl}")
 
-    def log(self, kind: str, payload: dict[str, Any], market_slug: str = "") -> None:
+    def log(
+        self,
+        kind: str,
+        payload: dict[str, Any],
+        market_slug: str = "",
+        *,
+        resolution_key: Optional[str] = None,
+    ) -> bool:
+        """Append an event, with optional exactly-once resolution key.
+
+        Resolution events are replayed after worker restarts.  A unique key
+        lets callers safely retry without creating duplicate audit rows.
+        Existing event callers keep the same append-only behaviour.
+        """
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO events(ts, kind, market_slug, payload, resolution_key) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (time.time(), kind, market_slug, json.dumps(payload, ensure_ascii=False), resolution_key),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def record_live_order_attempt(
+        self,
+        *,
+        product_key: str,
+        market_slug: str,
+        status: str = "attempted",
+        order_id: Optional[str] = None,
+        note: str = "",
+    ) -> int:
+        """Persist a live submission attempt before calling the CLOB.
+
+        This counter is durable across worker restarts and prevents a process
+        restart from silently resetting the per-product canary allowance.
+        """
+        cur = self.conn.execute(
+            "INSERT INTO live_order_attempts(ts, product_key, market_slug, status, order_id, note) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (time.time(), str(product_key), str(market_slug), str(status), order_id, str(note)),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def update_live_order_attempt(
+        self,
+        attempt_id: int,
+        *,
+        status: str,
+        order_id: Optional[str] = None,
+        note: str = "",
+    ) -> None:
         self.conn.execute(
-            "INSERT INTO events(ts, kind, market_slug, payload) VALUES (?, ?, ?, ?)",
-            (time.time(), kind, market_slug, json.dumps(payload, ensure_ascii=False)),
+            "UPDATE live_order_attempts SET status=?, order_id=COALESCE(?, order_id), note=? WHERE id=?",
+            (str(status), order_id, str(note), int(attempt_id)),
         )
         self.conn.commit()
 
+    def live_order_attempt_count(self, product_key: str) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM live_order_attempts WHERE product_key=? "
+            "AND COALESCE(status,'') NOT IN ('pre_submit_error','build_error','rejected_before_submit')",
+            (str(product_key),),
+        ).fetchone()
+        attempts = int(row[0] or 0) if row else 0
+        # Legacy live fills predate the durable attempt table.  Count them as
+        # consumed canary slots so a restart cannot bypass the allowance.
+        filled = self.conn.execute(
+            "SELECT COUNT(*) FROM fills WHERE dry_run=0"
+        ).fetchone()
+        return max(attempts, int(filled[0] or 0) if filled else 0)
+
     def record_pending_order(
-        self, *, order_id: str, market_slug: str, condition_id: str,
-        side: str, token_id: str, requested_size: float,
-        requested_price: float, fee_rate: float = 0.0,
+        self,
+        *,
+        order_id: str,
+        market_slug: str,
+        condition_id: str,
+        side: str,
+        token_id: str,
+        requested_size: float,
+        requested_price: float,
+        fee_rate: float = 0.0,
         strategy: str = "late_edge",
-    ) -> None:
-        """Persist an accepted-but-not-yet-matched CLOB order."""
+    ) -> bool:
+        """Persist an accepted-but-not-yet-matched CLOB order.
+
+        Delayed CLOB responses must survive a worker restart.  The unique order
+        id makes retries idempotent and prevents a second strategy tick from
+        opening a duplicate order while the first one is still settling.
+        """
         now = time.time()
         self.conn.execute(
             """
@@ -194,9 +314,11 @@ class Store:
         self.conn.commit()
 
     def pending_orders(self) -> list[sqlite3.Row]:
-        return list(self.conn.execute(
-            "SELECT * FROM pending_orders WHERE status='pending' ORDER BY id"
-        ).fetchall())
+        return list(
+            self.conn.execute(
+                "SELECT * FROM pending_orders WHERE status='pending' ORDER BY id"
+            ).fetchall()
+        )
 
     def has_pending_condition(self, condition_id: str) -> bool:
         row = self.conn.execute(
@@ -211,6 +333,19 @@ class Store:
             (str(status), time.time(), str(order_id)),
         )
         self.conn.commit()
+
+    def has_position_condition(self, condition_id: str) -> bool:
+        """Return true when this ledger has ever entered the market.
+
+        The check intentionally includes closed rows. Gamma can resolve a
+        market before the next strategy tick, and an open-only check would
+        allow a second entry in the same market after a worker restart.
+        """
+        row = self.conn.execute(
+            "SELECT 1 FROM positions WHERE condition_id=? LIMIT 1",
+            (str(condition_id),),
+        ).fetchone()
+        return row is not None
 
     def record_fill(
         self,
@@ -339,8 +474,8 @@ class Store:
             INSERT INTO positions(
               opened_ts, market_slug, condition_id, side, token_id,
               size, entry_price, fee_usd, liquidity, strategy,
-              dry_run, order_id, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+              dry_run, order_id, status, lifecycle_phase, settlement_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'open', 'expiry')
             """,
             (
                 time.time(),
@@ -363,41 +498,9 @@ class Store:
     def open_rows(self) -> list[sqlite3.Row]:
         return list(
             self.conn.execute(
-                "SELECT * FROM positions WHERE status IN ('open', 'redeem_pending') ORDER BY id"
+                "SELECT * FROM positions WHERE status='open' ORDER BY id"
             ).fetchall()
         )
-
-    def mark_redeem_pending(
-        self,
-        position_id: int,
-        *,
-        exit_price: float,
-        pnl_usd: float,
-        fee_usd: float = 0.0,
-        pnl_net_usd: Optional[float] = None,
-    ) -> None:
-        """Persist resolution while a winning Live token awaits redemption.
-
-        Keeping the row in ``redeem_pending`` makes the next worker tick retry
-        the Relayer path instead of losing the position after a pre-submit or
-        transport failure.
-        """
-        net = pnl_usd - fee_usd if pnl_net_usd is None else pnl_net_usd
-        self.conn.execute(
-            """UPDATE positions
-               SET closed_ts=?, exit_price=?, pnl_usd=?, fee_usd=?, pnl_net_usd=?, status='redeem_pending'
-               WHERE id=? AND status IN ('open', 'redeem_pending')""",
-            (time.time(), exit_price, pnl_usd, fee_usd, net, position_id),
-        )
-        self.conn.commit()
-
-    def finalize_redeem(self, position_id: int) -> None:
-        """Close a locally resolved winner after the Relayer accepted redeem."""
-        self.conn.execute(
-            "UPDATE positions SET status='closed' WHERE id=? AND status='redeem_pending'",
-            (position_id,),
-        )
-        self.conn.commit()
 
     def close_position(
         self,
@@ -407,17 +510,37 @@ class Store:
         pnl_usd: float,
         fee_usd: float = 0.0,
         pnl_net_usd: Optional[float] = None,
-    ) -> None:
+        settlement_type: str = "expiry",
+        resolution_source: Optional[str] = None,
+        resolution_key: Optional[str] = None,
+        close_reason: Optional[str] = None,
+    ) -> bool:
         net = pnl_usd - fee_usd if pnl_net_usd is None else pnl_net_usd
-        self.conn.execute(
+        current = self.conn.execute(
+            "SELECT dry_run FROM positions WHERE id=?", (position_id,)
+        ).fetchone()
+        is_paper = bool(current and int(current[0] or 0))
+        phase = "paper_closed" if is_paper and str(settlement_type).lower() == "expiry" else "closed"
+        cur = self.conn.execute(
             """
             UPDATE positions
-            SET closed_ts=?, exit_price=?, pnl_usd=?, fee_usd=?, pnl_net_usd=?, status='closed'
-            WHERE id=?
+            SET closed_ts=?, exit_price=?, pnl_usd=?, fee_usd=?, pnl_net_usd=?, status='closed',
+                lifecycle_phase=?, settlement_type=?, resolution_source=?, resolution_key=? ,
+                resolved_ts=COALESCE(resolved_ts, ?), close_reason=?
+            WHERE id=? AND status='open'
             """,
-            (time.time(), exit_price, pnl_usd, fee_usd, net, position_id),
+            (
+                time.time(), exit_price, pnl_usd, fee_usd, net, phase,
+                str(settlement_type).lower(), resolution_source, resolution_key,
+                time.time(), close_reason, position_id,
+            ),
         )
         self.conn.commit()
+        if cur.rowcount != 1:
+            # Idempotent replay is expected after a restart.  Preserve the
+            # already closed position and let the caller deduplicate its event.
+            return False
+        return True
 
     def day_realized_pnl(self, day_start_ts: float) -> float:
         row = self.conn.execute(

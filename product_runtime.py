@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-ROOT = Path(os.getenv("POLYHUSTLE_ROOT", "/home/ubuntu/polyhustle-hft"))
+ROOT = Path(os.getenv("POLYHUSTLE_ROOT", "/home/ec2-user/polyhustle-hft"))
 DATA_DIR = Path(os.getenv("POLYHUSTLE_PRODUCT_DATA", str(ROOT / "multiproduct" / "data")))
 BEIJING = ZoneInfo("Asia/Shanghai")
 PAPER_BANKROLL = float(os.getenv("PAPER_BANKROLL_USD", "200"))
@@ -37,6 +37,14 @@ _DEFAULT_PRODUCT_CONFIG: dict[str, dict[str, Any]] = {
         "daily_loss_fraction": 0.20,
         "daily_profit_fraction": 0.0,
         "capital_base_usd": PAPER_BANKROLL,
+        # Live lane is explicit and remains conservative until an operator
+        # changes it through the authenticated dashboard.
+        "live_order_amount_usd": 5.0,
+        "live_daily_loss_fraction": 0.015,
+        "live_daily_profit_fraction": 0.03,
+        "live_max_orders": 1,
+        "live_max_shares": 5.0,
+        "live_max_notional_usd": 5.0,
     }
     for profile in PRODUCTS
 }
@@ -59,7 +67,10 @@ def load_product_config() -> dict[str, Any]:
         # (PAPER_ONLY=false, LIVE_TRADING_ENABLED, LIVE_EXECUTION_ENABLED,
         # credentials, canary and signed adapters) before it can submit.
         values["live_enabled"] = bool(values.get("live_enabled", False))
-        for key, default, low, high in (("order_amount_usd", 15.0, 1.0, 10000.0), ("daily_loss_fraction", 0.20, 0.001, 1.0), ("daily_profit_fraction", 0.0, 0.0, 1.0), ("capital_base_usd", PAPER_BANKROLL, 1.0, 1000000000.0)):
+        for key, default, low, high in (("order_amount_usd", 15.0, 1.0, 10000.0), ("daily_loss_fraction", 0.20, 0.001, 1.0), ("daily_profit_fraction", 0.0, 0.0, 1.0), ("capital_base_usd", PAPER_BANKROLL, 1.0, 1000000000.0),
+                                      ("live_order_amount_usd", 5.0, 1.0, 10000.0), ("live_daily_loss_fraction", 0.015, 0.001, 1.0),
+                                      ("live_daily_profit_fraction", 0.03, 0.0, 1.0), ("live_max_orders", 1, 1, 5),
+                                      ("live_max_shares", 5.0, 5.0, 5.0), ("live_max_notional_usd", 5.0, 1.0, 10000.0)):
             try:
                 number = float(values.get(key, default))
             except (TypeError, ValueError):
@@ -147,7 +158,11 @@ def _market_windows(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """
     now = time.time()
     out: dict[str, dict[str, Any]] = {}
-    for name, seconds in (("15m", 900), ("1h", 3600), ("today", None)):
+    # Keep the dashboard's short-window quote aligned with the worker's
+    # five-minute markets.  The UI reads ``market_windows['5m']`` directly.
+    # Omitting this key made the 5-minute column render ``--`` even while
+    # decision events contained valid bid/ask observations.
+    for name, seconds in (("5m", 300), ("15m", 900), ("1h", 3600), ("today", None)):
         if seconds is None:
             day_start = _beijing_day_start()
             rows = [r for r in events if _number(r.get("ts")) >= day_start]
@@ -188,8 +203,31 @@ def _event_rows(db: sqlite3.Connection, since: float | None = None, limit: int =
         return []
 
 
+def _unique_market_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Choose one canonical position per market for strategy statistics.
+
+    Duplicate historical orders stay visible in detail rows. Statistics use
+    one canonical row per market, preferring an open row over a settled row.
+    """
+    chosen: dict[str, dict[str, Any]] = {}
+    settled = {"WON", "LOST", "SETTLED", "CLOSED", "EXPIRED", "RESOLVED", "REDEEMED", "REDEEMED_SUCCESS"}
+    for row in reversed(rows):
+        key = str(row.get("market_slug") or row.get("condition_id") or row.get("id") or "")
+        if not key:
+            key = f"row:{len(chosen)}"
+        current = chosen.get(key)
+        if current is None:
+            chosen[key] = row
+            continue
+        cur_open = str(current.get("status") or "").upper() not in settled
+        row_open = str(row.get("status") or "").upper() not in settled
+        if row_open and not cur_open:
+            chosen[key] = row
+    return list(chosen.values())
+
+
 def _read_db(path: Path) -> dict[str, Any]:
-    empty = {"orders": 0, "decisions": 0, "wins": 0, "losses": 0, "pending": 0, "open_position_count": 0, "hold_cost_usd": 0.0, "pending_notional_usd": 0.0, "pnl_usd": 0.0, "fees_usd": 0.0, "today_pnl_usd": 0.0, "today_wins": 0, "today_losses": 0, "last_ts": None, "history": [], "daily": [], "decisions_rows": [], "orders_rows": []}
+    empty = {"orders": 0, "decisions": 0, "wins": 0, "losses": 0, "pending": 0, "open_position_count": 0, "hold_cost_usd": 0.0, "pending_notional_usd": 0.0, "pnl_usd": 0.0, "settled_net_pnl_usd": 0.0, "economic_net_pnl_usd": 0.0, "display_net_pnl_usd": 0.0, "pending_fee_usd": 0.0, "expected_payout_usd": 0.0, "settlement_status": "none", "economic_pnl_estimate": False, "fees_usd": 0.0, "today_pnl_usd": 0.0, "today_wins": 0, "today_losses": 0, "last_ts": None, "history": [], "daily": [], "decisions_rows": [], "orders_rows": []}
     if not path.exists():
         return empty
     db: sqlite3.Connection | None = None
@@ -205,8 +243,9 @@ def _read_db(path: Path) -> dict[str, Any]:
             if select_cols:
                 positions = [dict(r) for r in db.execute(f"select {','.join(select_cols)} from positions order by id desc limit 5000").fetchall()]
         settled_statuses = {"WON", "LOST", "SETTLED", "CLOSED", "EXPIRED", "RESOLVED", "REDEEMED", "REDEEMED_SUCCESS"}
-        settled = [r for r in positions if str(r.get("status") or "").upper() in settled_statuses]
-        pending_rows = [r for r in positions if str(r.get("status") or "").upper() not in settled_statuses]
+        stats_positions = _unique_market_rows(positions)
+        settled = [r for r in stats_positions if str(r.get("status") or "").upper() in settled_statuses]
+        pending_rows = [r for r in stats_positions if str(r.get("status") or "").upper() not in settled_statuses]
         def pnl(row: dict[str, Any]) -> float:
             return _number(row.get("pnl_net_usd"), _number(row.get("pnl_usd")))
         def cost(row: dict[str, Any]) -> float:
@@ -220,8 +259,36 @@ def _read_db(path: Path) -> dict[str, Any]:
         wins = sum(won(r) for r in settled)
         losses = sum(lost(r) for r in settled)
         realized = sum(pnl(r) for r in settled)
-        fees = sum(_number(r.get("fee_usd")) for r in positions)
+        fees = sum(_number(r.get("fee_usd")) for r in stats_positions)
         hold_cost = sum(cost(r) for r in pending_rows)
+        pending_fee = sum(_number(r.get("fee_usd")) for r in pending_rows)
+        events = _event_rows(db, limit=5000)
+        resolution_by_position = {}
+        for event in events:
+            if str(event.get("kind")) != "resolve_pending_redeem":
+                continue
+            try:
+                event_position = int(event.get("position_id"))
+            except (TypeError, ValueError):
+                continue
+            winner = str(event.get("winner") or "").upper()
+            if winner:
+                resolution_by_position[event_position] = winner
+        expected_payout = 0.0
+        resolved_pending = 0
+        for pending in pending_rows:
+            try:
+                position_key = int(pending.get("id"))
+            except (TypeError, ValueError):
+                position_key = -1
+            winner = resolution_by_position.get(position_key, "")
+            if winner:
+                resolved_pending += 1
+                if winner == str(pending.get("side") or "").upper():
+                    expected_payout += _number(pending.get("size"))
+        economic_net = realized + expected_payout - hold_cost - pending_fee
+        settlement_status = ("redeem_pending" if resolved_pending else ("open" if pending_rows else "settled"))
+        economic_estimate = bool(pending_rows)
         today_rows = [r for r in settled if _number(r.get("closed_ts")) >= day_start]
         today_pnl = sum(pnl(r) for r in today_rows)
         today_wins = sum(won(r) for r in today_rows)
@@ -241,16 +308,36 @@ def _read_db(path: Path) -> dict[str, Any]:
             item["losses"] += int(lost(row))
             item["orders"] += 1
         daily = sorted(daily_map.values(), key=lambda item: item["day"], reverse=True)
-        events = _event_rows(db, limit=300)
+        events = events[:300]
         decisions_rows = [r for r in events if str(r.get("kind")) == "decision"][:120]
         history = []
         for row in decisions_rows[:180]:
             if row.get("up_ask") is None and row.get("down_ask") is None:
                 continue
             history.append({"ts": _number(row.get("ts")), "market_slug": row.get("market_slug") or row.get("slug"), "up_ask": row.get("up_ask"), "down_ask": row.get("down_ask"), "side": row.get("side"), "action": row.get("action"), "t_remaining": row.get("t_remaining")})
-        order_rows = [{k: r.get(k) for k in ("id", "opened_ts", "closed_ts", "market_slug", "side", "size", "entry_price", "exit_price", "status", "pnl_net_usd", "pnl_usd", "fee_usd")} for r in positions[:120]]
+        order_rows = []
+        for r in positions[:120]:
+            item = {k: r.get(k) for k in ("id", "opened_ts", "closed_ts", "market_slug", "side", "size", "entry_price", "exit_price", "status", "pnl_net_usd", "pnl_usd", "fee_usd")}
+            try:
+                row_id = int(r.get("id"))
+            except (TypeError, ValueError):
+                row_id = -1
+            winner = resolution_by_position.get(row_id, "")
+            row_cost = cost(r)
+            row_fee = _number(r.get("fee_usd"))
+            row_expected = _number(r.get("size")) if winner and winner == str(r.get("side") or "").upper() else 0.0
+            row_settled = str(r.get("status") or "").upper() in settled_statuses
+            duplicate_market = sum(1 for q in positions if str(q.get("market_slug") or q.get("condition_id") or "") == str(r.get("market_slug") or r.get("condition_id") or "")) > 1
+            item.update({
+                "duplicate_market": duplicate_market,
+                "settled_net_pnl_usd": round(pnl(r), 6) if row_settled else None,
+                "economic_net_pnl_usd": round(pnl(r) if row_settled else row_expected - row_cost - row_fee, 6),
+                "settlement_status": "settled" if row_settled else ("redeem_pending" if winner else "open"),
+                "economic_pnl_estimate": not row_settled,
+            })
+            order_rows.append(item)
         last_ts = max([_number(r.get("ts")) for r in events] + [_number(r.get("opened_ts")) for r in positions] + [0])
-        return {"orders": len(positions), "decisions": len(decisions_rows), "wins": wins, "losses": losses, "pending": len(pending_rows), "open_position_count": len(pending_rows), "hold_cost_usd": round(hold_cost, 6), "pending_notional_usd": round(hold_cost, 6), "pnl_usd": round(realized, 6), "fees_usd": round(fees, 6), "today_pnl_usd": round(today_pnl, 6), "today_wins": today_wins, "today_losses": today_losses, "last_ts": last_ts, "history": history, "daily": daily, "market_windows": _market_windows(events), "decisions_rows": decisions_rows, "orders_rows": order_rows}
+        return {"orders": len(stats_positions), "order_count": len(positions), "market_count": len(stats_positions), "duplicate_orders": max(0, len(positions) - len(stats_positions)), "decisions": len(decisions_rows), "wins": wins, "losses": losses, "pending": len(pending_rows), "open_position_count": len(pending_rows), "hold_cost_usd": round(hold_cost, 6), "pending_notional_usd": round(hold_cost, 6), "pending_fee_usd": round(pending_fee, 6), "expected_payout_usd": round(expected_payout, 6), "pnl_usd": round(realized, 6), "settled_net_pnl_usd": round(realized, 6), "economic_net_pnl_usd": round(economic_net, 6), "display_net_pnl_usd": round(economic_net if pending_rows else realized, 6), "settlement_status": settlement_status, "economic_pnl_estimate": economic_estimate, "fees_usd": round(fees, 6), "today_pnl_usd": round(today_pnl, 6), "today_wins": today_wins, "today_losses": today_losses, "last_ts": last_ts, "history": history, "daily": daily, "market_windows": _market_windows(events), "decisions_rows": decisions_rows, "orders_rows": order_rows}
     except Exception as exc:
         empty["error"] = str(exc)
         return empty
@@ -259,8 +346,44 @@ def _read_db(path: Path) -> dict[str, Any]:
             db.close()
 
 
-def _lane(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    aggregate = {"orders": sum(r["orders"] for r in rows), "decisions": sum(r["decisions"] for r in rows), "wins": sum(r["wins"] for r in rows), "losses": sum(r["losses"] for r in rows), "pending": sum(r["pending"] for r in rows), "open_position_count": sum(r.get("open_position_count", r["pending"]) for r in rows), "hold_cost_usd": round(sum(r["hold_cost_usd"] for r in rows), 6), "pending_notional_usd": round(sum(r["pending_notional_usd"] for r in rows), 6), "pnl_usd": round(sum(r["pnl_usd"] for r in rows), 6), "fees_usd": round(sum(r["fees_usd"] for r in rows), 6), "today_pnl_usd": round(sum(r["today_pnl_usd"] for r in rows), 6), "today_wins": sum(r["today_wins"] for r in rows), "today_losses": sum(r["today_losses"] for r in rows), "capital_base_usd": round(sum(_number(r.get("capital_base_usd"), PAPER_BANKROLL) for r in rows), 6)}
+_LIVE_CAPITAL_CACHE: dict[str, Any] = {"ts": 0.0, "value": 0.0}
+
+def _live_wallet_capital_base(default: float = 0.0) -> float:
+    """Read the current pUSD wallet balance with a short cache.
+
+    Live ROI must use one wallet-level denominator. Product capital settings
+    remain sizing controls and are never summed as if they were separate cash.
+    """
+    now = time.time()
+    cached = _number(_LIVE_CAPITAL_CACHE.get("value"), 0.0)
+    if cached > 0 and now - _number(_LIVE_CAPITAL_CACHE.get("ts"), 0.0) < 10.0:
+        return cached
+    explicit = _number(os.getenv("LIVE_CAPITAL_BASE_USD"), 0.0)
+    if explicit > 0:
+        _LIVE_CAPITAL_CACHE.update(ts=now, value=explicit)
+        return explicit
+    url = str(os.getenv("CAPITAL_STATE_URL") or "").strip()
+    if url:
+        try:
+            from urllib.request import urlopen
+            with urlopen(url, timeout=0.6) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            wallet = payload.get("wallet") if isinstance(payload, dict) else {}
+            value = _number((wallet or {}).get("balance_pusd"), _number(payload.get("balance_pusd") if isinstance(payload, dict) else None, 0.0))
+            if value > 0:
+                _LIVE_CAPITAL_CACHE.update(ts=now, value=value)
+                return value
+        except Exception:
+            pass
+    configured = _number(os.getenv("LIVE_CONFIGURED_CAPITAL_USD"), 0.0)
+    value = configured if configured > 0 else default
+    if value > 0:
+        _LIVE_CAPITAL_CACHE.update(ts=now, value=value)
+    return value
+
+
+def _lane(rows: list[dict[str, Any]], *, shared_capital_base: bool = False) -> dict[str, Any]:
+    aggregate = {"orders": sum(r["orders"] for r in rows), "order_count": sum(r.get("order_count", r["orders"]) for r in rows), "market_count": sum(r.get("market_count", r["orders"]) for r in rows), "duplicate_orders": sum(r.get("duplicate_orders", 0) for r in rows), "decisions": sum(r["decisions"] for r in rows), "wins": sum(r["wins"] for r in rows), "losses": sum(r["losses"] for r in rows), "pending": sum(r["pending"] for r in rows), "open_position_count": sum(r.get("open_position_count", r["pending"]) for r in rows), "hold_cost_usd": round(sum(r["hold_cost_usd"] for r in rows), 6), "pending_notional_usd": round(sum(r["pending_notional_usd"] for r in rows), 6), "pnl_usd": round(sum(r["pnl_usd"] for r in rows), 6), "settled_net_pnl_usd": round(sum(_number(r.get("settled_net_pnl_usd"), r.get("pnl_usd")) for r in rows), 6), "economic_net_pnl_usd": round(sum(_number(r.get("economic_net_pnl_usd"), r.get("pnl_usd")) for r in rows), 6), "display_net_pnl_usd": round(sum(_number(r.get("display_net_pnl_usd"), r.get("pnl_usd")) for r in rows), 6), "pending_fee_usd": round(sum(_number(r.get("pending_fee_usd")) for r in rows), 6), "expected_payout_usd": round(sum(_number(r.get("expected_payout_usd")) for r in rows), 6), "fees_usd": round(sum(r["fees_usd"] for r in rows), 6), "today_pnl_usd": round(sum(r["today_pnl_usd"] for r in rows), 6), "today_wins": sum(r["today_wins"] for r in rows), "today_losses": sum(r["today_losses"] for r in rows), "capital_base_usd": round((_live_wallet_capital_base(max((_number(r.get("capital_base_usd"), PAPER_BANKROLL) for r in rows), default=PAPER_BANKROLL)) if shared_capital_base else sum(_number(r.get("capital_base_usd"), PAPER_BANKROLL) for r in rows)), 6)}
     total = aggregate["wins"] + aggregate["losses"]
     aggregate["win_rate"] = round(aggregate["wins"] / total * 100, 4) if total else None
     aggregate["today_win_rate"] = round(aggregate["today_wins"] / (aggregate["today_wins"] + aggregate["today_losses"]) * 100, 4) if aggregate["today_wins"] + aggregate["today_losses"] else None
@@ -326,6 +449,18 @@ def snapshot() -> dict[str, Any]:
 
         paper = decorate(paper_data, running=paper_running, lane="paper")
         live = decorate(live_data, running=live_running, lane="live")
+        # In Live mode the Paper coordinator is intentionally stopped, so its
+        # event stream is stale.  Keep the top-level product row's quote
+        # windows sourced from the active Live ledger.  The UI reads
+        # ``product.market_windows`` from this row, while the Paper and Live
+        # accounting fields remain isolated below.
+        if live_running:
+            live_windows = live.get("market_windows")
+            if isinstance(live_windows, dict) and any(
+                isinstance(item, dict) and item.get("last_ts")
+                for item in live_windows.values()
+            ):
+                paper["market_windows"] = live_windows
         # P3 shadow lanes are isolated from the active Paper aggregate.  They
         # are exposed for comparison only and can never enable Live routing.
         shadow_service = {
@@ -373,7 +508,7 @@ def snapshot() -> dict[str, Any]:
         lane_orders[lane].sort(key=lambda x: _number(x.get("opened_ts")), reverse=True)
 
     paper_aggregate = _lane(lane_rows["paper"])
-    live_aggregate = _lane(lane_rows["live"])
+    live_aggregate = _lane(lane_rows["live"], shared_capital_base=True)
     lane = "live" if live_mode else "paper"
     aggregate = live_aggregate if lane == "live" else paper_aggregate
     active_ids = sorted(active_live_ids if live_mode else {r["product_id"] for r in lane_rows["paper"]})
@@ -388,7 +523,7 @@ def snapshot() -> dict[str, Any]:
         "by_product": {r["product_id"]: (r["live"] if live_mode else r["paper"]) for r in rows},
         "aggregate": aggregate,
         "lanes": {"paper": paper_aggregate, "live": live_aggregate},
-        "portfolio": {"hold_cost_usd": aggregate["hold_cost_usd"], "pending_notional_usd": aggregate["pending_notional_usd"], "pnl_usd": aggregate["pnl_usd"], "roi_pct": aggregate["roi_pct"], "today_pnl_usd": aggregate["today_pnl_usd"], "win_rate": aggregate["win_rate"]},
+        "portfolio": {"hold_cost_usd": aggregate["hold_cost_usd"], "pending_notional_usd": aggregate["pending_notional_usd"], "pnl_usd": aggregate["pnl_usd"], "settled_net_pnl_usd": aggregate.get("settled_net_pnl_usd", aggregate["pnl_usd"]), "economic_net_pnl_usd": aggregate.get("economic_net_pnl_usd", aggregate["pnl_usd"]), "display_net_pnl_usd": aggregate.get("display_net_pnl_usd", aggregate["pnl_usd"]), "pending_fee_usd": aggregate.get("pending_fee_usd", 0.0), "expected_payout_usd": aggregate.get("expected_payout_usd", 0.0), "roi_pct": aggregate["roi_pct"], "today_pnl_usd": aggregate["today_pnl_usd"], "win_rate": aggregate["win_rate"]},
         "history": lane_history[lane][:600],
         "daily_history": daily,
         "decisions": lane_decisions[lane][:300],
@@ -401,4 +536,5 @@ def snapshot() -> dict[str, Any]:
 
 def state_json() -> str:
     return json.dumps(snapshot(), ensure_ascii=False, separators=(",", ":"))
+
 

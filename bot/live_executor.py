@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 DEFAULT_RELAYER_URL = "https://relayer-v2.polymarket.com"
 DEFAULT_POSITIONS_API = "https://data-api.polymarket.com/v2/positions"
 DEFAULT_CTF_ADDRESS = "0x4d97dcd97ec945f40cf65f87097ace5ea0476045"
+DEFAULT_V2_ROUTER_ADDRESS = "0x12121212006e4CD160D18e3f00711DA5c3372600"
 DEFAULT_USDC_ADDRESS = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
 ZERO_BYTES32 = "0x" + "0" * 64
 
@@ -43,6 +44,7 @@ ZERO_BYTES32 = "0x" + "0" * 64
 # are kept as constants so preflight can build calldata without signing.
 REDEEM_SELECTOR = "0x01b7037c"
 MERGE_SELECTOR = "0x9e7212ad"
+V2_REDEEM_SELECTOR = "0xd217a3cc"
 
 
 def _truthy(value: Any) -> bool:
@@ -236,33 +238,86 @@ def _address_word(value: str) -> str:
     return address[2:].lower().rjust(64, "0")
 
 
-def build_redeem_calldata(condition_id: str, *, mergeable: bool = False, amount_shares: float = 0.0,
-                          collateral_token: str = DEFAULT_USDC_ADDRESS) -> dict[str, Any]:
-    """Build CTF calldata without signing or submitting it.
+def _v2_position_parts(condition_id: str, token_id: str = "") -> tuple[str, int]:
+    """Return a V2 bytes31 condition and outcome index from a position ID."""
+    raw = str(token_id or "").strip()
+    if not raw.isdigit():
+        raise ValueError("V2 redemption requires decimal position_id")
+    position = int(raw)
+    if position < 0 or position >= 2**256:
+        raise ValueError("position_id must fit uint256")
+    outcome = position & 0xff
+    if outcome not in (0, 1):
+        raise ValueError("V2 outcome index must be 0 or 1")
+    condition31 = (position >> 8).to_bytes(31, "big").hex()
+    supplied = str(condition_id or "").strip().lower()
+    if supplied.startswith("0x"):
+        supplied = supplied[2:]
+    if supplied and len(supplied) == 64 and supplied.endswith("00") and supplied[:62] != condition31:
+        raise ValueError("position_id does not match condition_id")
+    if supplied and len(supplied) == 62 and supplied != condition31:
+        raise ValueError("position_id does not match condition_id")
+    return condition31, outcome
 
-    Binary markets use parent collection zero and index sets ``[1, 2]``.  A
-    merge transaction additionally carries the share amount in 6-decimal
-    collateral units.  Negative-risk positions are intentionally rejected by
-    the caller because their adapter uses a different contract.
-    """
+
+def _looks_like_v2(condition_id: str, token_id: str) -> bool:
+    try:
+        condition31, _ = _v2_position_parts(condition_id, token_id)
+    except Exception:
+        return False
+    raw = str(condition_id or "").strip().lower()
+    if raw.startswith("0x"):
+        raw = raw[2:]
+    return len(raw) == 64 and raw.endswith("00") and raw[:62] == condition31
+
+
+def build_v2_redeem_calldata(condition_id: str, *, token_id: str, amount_shares: float,
+                             outcome_index: Optional[int] = None) -> dict[str, Any]:
+    """Build Protocol V2 Router redeem(bytes31,uint256,uint256) calldata."""
+    condition31, derived_outcome = _v2_position_parts(condition_id, token_id)
+    outcome = derived_outcome if outcome_index is None else int(outcome_index)
+    if outcome not in (0, 1):
+        raise ValueError("outcome_index must be 0 or 1")
+    if amount_shares <= 0:
+        raise ValueError("amount_shares must be positive")
+    amount_units = int(round(float(amount_shares) * 1_000_000))
+    if amount_units <= 0:
+        raise ValueError("amount_shares is below one base unit")
+    encoded = (V2_REDEEM_SELECTOR[2:] + condition31 + "00"
+               + _abi_word(outcome) + _abi_word(amount_units))
+    return {"kind": "redeem_v2", "position_system": "v2",
+            "to": DEFAULT_V2_ROUTER_ADDRESS, "value": "0", "data": "0x" + encoded,
+            "condition_id": "0x" + condition31 + "00",
+            "outcome_index": outcome, "amount_units": amount_units}
+
+
+def build_redeem_calldata(condition_id: str, *, mergeable: bool = False, amount_shares: float = 0.0,
+                          collateral_token: str = DEFAULT_USDC_ADDRESS, token_id: str = "",
+                          position_system: str = "auto", outcome_index: Optional[int] = None) -> dict[str, Any]:
+    """Build V2 Router or CTF calldata without signing or submitting it."""
+    system = str(position_system or "auto").strip().lower()
+    if system in {"v2", "router", "polymarket_v2"} or (system == "auto" and _looks_like_v2(condition_id, token_id)):
+        if mergeable:
+            raise ValueError("V2 merge is not supported by this expiry redeemer")
+        return build_v2_redeem_calldata(condition_id, token_id=token_id,
+                                        amount_shares=amount_shares,
+                                        outcome_index=outcome_index)
     condition = _bytes32(condition_id)
     if not condition:
         raise ValueError("condition_id must be a 32-byte hex value")
     token_word = _address_word(collateral_token)
-    # ABI encoding for dynamic uint256[] with two values [1,2].  The first
-    # argument starts at offset 4 + 4*32 = 132 bytes = 0x80.
     dynamic = _abi_word(0x80) + _abi_word(1) + _abi_word(2)
     if not mergeable:
         encoded = REDEEM_SELECTOR[2:] + token_word + ("0" * 64) + condition[2:] + dynamic
-        return {"kind": "redeem", "to": DEFAULT_CTF_ADDRESS, "value": "0", "data": "0x" + encoded}
+        return {"kind": "redeem_ctf", "position_system": "ctf",
+                "to": DEFAULT_CTF_ADDRESS, "value": "0", "data": "0x" + encoded}
     if amount_shares <= 0:
-        raise ValueError("amount_shares must be positive for merge")
+        raise ValueError("amount_shares must be positive")
     amount_units = int(amount_shares * 1_000_000)
-    # mergePositions has four static args followed by the dynamic partition
-    # and amount. Dynamic offset is 0xa0 (five 32-byte words).
     encoded = (MERGE_SELECTOR[2:] + token_word + ("0" * 64) + condition[2:]
                + _abi_word(0xa0) + _abi_word(amount_units) + _abi_word(2) + _abi_word(1) + _abi_word(2))
-    return {"kind": "merge", "to": DEFAULT_CTF_ADDRESS, "value": "0", "data": "0x" + encoded}
+    return {"kind": "merge_ctf", "position_system": "ctf",
+            "to": DEFAULT_CTF_ADDRESS, "value": "0", "data": "0x" + encoded}
 
 
 @dataclass(frozen=True)
@@ -275,6 +330,7 @@ class RedemptionCandidate:
     redeemable: bool = False
     mergeable: bool = False
     negative_risk: bool = False
+    position_system: str = "auto"
 
     @property
     def key(self) -> str:
@@ -332,7 +388,7 @@ class WalletEnvelopeAdapter:
         if not self.signer or not self.deposit_wallet: raise RuntimeError("WALLET_ADDRESS and DEPOSIT_WALLET_ADDRESS are required")
         candidate_wallet = _address(candidate.proxy_wallet)
         if candidate_wallet and candidate_wallet.lower() != self.deposit_wallet.lower(): raise ValueError("candidate proxy wallet does not match DEPOSIT_WALLET_ADDRESS")
-        tx=build_redeem_calldata(candidate.condition_id, mergeable=candidate.mergeable, amount_shares=candidate.size, collateral_token=DEFAULT_USDC_ADDRESS)
+        tx=build_redeem_calldata(candidate.condition_id, mergeable=candidate.mergeable, amount_shares=candidate.size, collateral_token=DEFAULT_USDC_ADDRESS, token_id=candidate.token_id, position_system=candidate.position_system)
         now=int(time.time())
         if nonce is None: nonce=int(self.fetch_wallet_nonce()["nonce"])
         if deadline is None: deadline=now+300
@@ -389,8 +445,10 @@ class RelayerRedeemer:
         if not candidate_wallet:
             raise ValueError("candidate proxy wallet is invalid")
         tx = build_redeem_calldata(candidate.condition_id, mergeable=candidate.mergeable,
-                                   amount_shares=candidate.size, collateral_token=self.usdc_address)
-        tx["to"] = self.ctf_address
+                                   amount_shares=candidate.size, collateral_token=self.usdc_address,
+                                   token_id=candidate.token_id, position_system=candidate.position_system)
+        if tx.get("position_system") == "ctf":
+            tx["to"] = self.ctf_address
         return {"candidate_key": candidate.key, "proxy_wallet": candidate.proxy_wallet,
                 "condition_id": candidate.condition_id.lower(), "transaction": tx}
 
@@ -453,7 +511,9 @@ class RelayerRedeemer:
         if self.env.get("BUILDER_API_KEY") and self.env.get("BUILDER_SECRET") and self.env.get("BUILDER_PASSPHRASE"):
             headers.update(adapter.builder_headers(body))
         response = self.session.post(f"{self.url}/submit", headers=headers, data=serialized, timeout=20)
-        response.raise_for_status()
+        if not response.ok:
+            detail = (response.text or "").strip()[:1000]
+            raise RuntimeError(f"Relayer HTTP {response.status_code}: {detail}")
         payload = response.json()
         if not isinstance(payload, dict) or not payload.get("transactionID"):
             raise RuntimeError("Relayer response did not include transactionID")

@@ -1,16 +1,17 @@
-# /etc/systemd/system/polyhustle-live@.service
 [Unit]
 Description=PolyHustle guarded Live product worker (%i)
 After=network-online.target polyhustle-hft-dashboard.service
 Wants=network-online.target
-ConditionPathExists=/home/ubuntu/polyhustle-hft/scripts/run_multiproduct_live.sh
+ConditionPathExists=/home/ec2-user/polyhustle-hft/scripts/run_multiproduct_live.sh
 
 [Service]
 Type=simple
-User=ubuntu
-WorkingDirectory=/home/ubuntu/polyhustle-hft
-EnvironmentFile=/home/ubuntu/polyhustle-hft/.env
-ExecStart=/home/ubuntu/polyhustle-hft/scripts/run_multiproduct_live.sh %i
+User=ec2-user
+WorkingDirectory=/home/ec2-user/polyhustle-hft
+EnvironmentFile=/home/ec2-user/polyhustle-hft/.env
+EnvironmentFile=/home/ec2-user/polyhustle-hft/multiproduct/late-edge-common.env
+Environment=PYTHONPATH=/home/ec2-user/polyhustle-hft/multiproduct
+ExecStart=/home/ec2-user/polyhustle-hft/scripts/run_multiproduct_live.sh %i
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true

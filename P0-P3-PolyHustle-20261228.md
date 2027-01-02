@@ -3,7 +3,7 @@
 - 时间：2026-12-28 UTC
 - 域名：polyhustle.hustle2026.xyz
 - 模式：PAPER_ONLY=true，LIVE_TRADING_ENABLED=false
-- P0 回滚快照：/home/ubuntu/polyhustle-backups/p0-20261228T113544Z
+- P0 回滚快照：/home/ec2-user/polyhustle-backups/p0-20261228T113544Z
 
 ## 产品白名单
 

@@ -16,7 +16,12 @@ import type {
 } from './types';
 import { fmtDur, fmtNum, fmtPct, fmtPx, fmtTime, fmtUsd } from './format';
 
-const POLL_MS = 1000; // REST fallback cadence, matched to the 1s WS tick
+// State frames contain the complete ledger and can be several hundred KB.  A
+// busy dashboard may need a few seconds to produce and proxy one frame.  Keep
+// the fallback cadence independent from the frame size and never overlap
+// requests.  Overlapping requests were able to return out of order, making a
+// stale PAPER frame briefly overwrite the current LIVE frame.
+const POLL_MS = 1500;
 
 export default function App() {
   const [state, setState] = useState<State | null>(null);
@@ -42,9 +47,18 @@ export default function App() {
     let cancelled = false;
     let ws: WebSocket | null = null;
     let pollId: number | null = null;
+    let pollInFlight = false;
     let retry = 0;
+    let lastStateNow = 0;
     const applyState = (s: State) => {
       if (cancelled) return;
+      // `/api/state` is generated on demand.  WebSocket and REST fallback
+      // responses can arrive out of order when a large frame is buffered.
+      // `now` is the server-side snapshot timestamp, so discard an older
+      // response before it can change the displayed mode.
+      const snapshotNow = Number(s.now);
+      if (Number.isFinite(snapshotNow) && snapshotNow > 0 && snapshotNow < lastStateNow) return;
+      if (Number.isFinite(snapshotNow) && snapshotNow > lastStateNow) lastStateNow = snapshotNow;
       setState(s);
       setErr(null);
       const newest = s.orders.length ? s.orders[0].id : -1;
@@ -67,8 +81,11 @@ export default function App() {
       if (pollId != null || cancelled) return;
       setTransport('rest');
       const tick = async () => {
+        if (pollInFlight || cancelled) return;
+        pollInFlight = true;
         try { applyState(await fetchState()); }
         catch (e) { if (!cancelled) setErr(String(e)); }
+        finally { pollInFlight = false; }
       };
       tick();
       pollId = window.setInterval(tick, POLL_MS);
@@ -99,10 +116,15 @@ export default function App() {
       };
     };
     // Watchdog: a socket that stalls without closing (proxy hiccup, frozen
-    // producer) is force-closed after 3.5s of silence so the reconnect +
-    // polling fallback path takes over immediately.
+    // producer) is force-closed after 12s of silence so the reconnect +
+    // polling fallback path takes over without treating a slow large frame
+    // as a dead connection.
     const watchdog = window.setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN && lastFrameAt && Date.now() - lastFrameAt > 2000) {
+      // A state frame is large and may legitimately take several seconds
+      // through nginx.  Closing at 2s creates a reconnect/poll storm and can
+      // display alternating stale PAPER/LIVE snapshots.  The socket's own
+      // close/error handlers still provide the fallback when it is dead.
+      if (ws && ws.readyState === WebSocket.OPEN && lastFrameAt && Date.now() - lastFrameAt > 12000) {
         try { ws.close(); } catch { /* noop */ }
       }
     }, 1000);

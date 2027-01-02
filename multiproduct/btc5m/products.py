@@ -5,7 +5,6 @@ parameters / ledger names. Disabled products refuse to run.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
@@ -62,6 +61,7 @@ BTC_5M_A_LATE_EDGE_V2 = ProductProfile(
     ),
     overlays={
         "mode": "late_edge",
+        "paper_settlement_mode": "expiry_only",
         "crypto_asset": "btc",
         "late_edge_db_name": "paper_btc5m_a_v2.db",
         # ETH5M late-edge structure scaled to BTC at a 90k reference.
@@ -127,6 +127,7 @@ def _btc_half_solgate(
     down = -round(spot_ref * (down_bp / 10_000.0), 2)
     out: dict[str, Any] = {
         "mode": "late_edge",
+        "paper_settlement_mode": "expiry_only",
         "crypto_asset": "btc",
         "late_edge_db_name": db_name,
         "up_min_delta_usd": up,
@@ -135,7 +136,6 @@ def _btc_half_solgate(
         "up_lead_min_bp": up_lead_min_bp,
         "down_lead_min_bp": down_lead_min_bp,
         "opening_gap_min_bp": opening_gap_min_bp,
-        "taker_fee_rate": 0.05,
         # Keep BTC lead/hold table — do not clone SOL's lead_table=False
         "lead_table_enabled": True,
         "max_entry_price": max_entry_price,
@@ -219,6 +219,7 @@ ETH_5M = ProductProfile(
     description="ETH Up/Down 5m — paper late_edge A (no BTC hold table; tighter band)",
     overlays={
         "mode": "late_edge",
+        "paper_settlement_mode": "expiry_only",
         "crypto_asset": "eth",
         "late_edge_db_name": "paper_eth5m.db",
         # ~4.5 bp at ~$1770
@@ -228,7 +229,6 @@ ETH_5M = ProductProfile(
         "up_lead_min_bp": 1.5,
         "down_lead_min_bp": 3.0,
         "opening_gap_min_bp": 5.0,
-        "taker_fee_rate": 0.01,
         # P2: do not reuse BTC hold table; Δ/bp + tight price only until ETH table exists
         "lead_table_enabled": False,
         "max_entry_price": 0.78,
@@ -295,7 +295,6 @@ def _sol_like_late_edge(
         "up_lead_min_bp": up_lead_min_bp,
         "down_lead_min_bp": down_lead_min_bp,
         "opening_gap_min_bp": opening_gap_min_bp,
-        "taker_fee_rate": 0.01,
         "lead_table_enabled": False,
         "max_entry_price": max_entry_price,
         "opening_gap_max_entry_price": opening_gap_max_entry_price,
@@ -322,7 +321,6 @@ XRP_5M = ProductProfile(
         asset="xrp",
         spot_ref=0.93,
         db_name="paper_xrp5m.db",
-        opening_gap_min_bp=6.0,
     ),
 )
 
@@ -562,42 +560,6 @@ PRODUCTS: dict[str, ProductProfile] = {
 }
 
 
-# P3 Paper shadow lane.  These overlays are applied only when a dedicated
-# PAPER_SHADOW worker is launched, and always use a separate ledger.
-SHADOW_OVERRIDES: dict[str, dict[str, Any]] = {
-    "btc15m_le": {
-        "entry_window_sec": 180.0,
-        "min_t_remaining_sec": 60.0,
-        "opening_gap_window_sec": 180.0,
-        "confirm_checks": 3,
-        "min_entry_price": 0.55,
-        "max_entry_price": 0.75,
-        "opening_gap_max_entry_price": 0.72,
-        "lead_min_bp": 3.0,
-        "up_lead_min_bp": 2.0,
-        "down_lead_min_bp": 4.0,
-        "opening_gap_min_bp": 6.0,
-    },
-    "sol5m": {
-        "opening_gap_min_bp": 6.0,
-    },
-    "xrp5m": {
-        "opening_gap_min_bp": 6.0,
-        "lead_min_bp": 2.5,
-        "up_lead_min_bp": 2.0,
-        "down_lead_min_bp": 3.5,
-    },
-    "bnb5m": {
-        # BNB remains closed on thin books by the execution guard.  A 7bp
-        # opening gate is allowed only when the spread/depth checks pass.
-        "opening_gap_min_bp": 7.0,
-        "lead_min_bp": 3.0,
-        "up_lead_min_bp": 2.5,
-        "down_lead_min_bp": 4.0,
-    },
-}
-
-
 def get_product(name: str) -> ProductProfile:
     key = (name or "").strip().lower()
     if key not in PRODUCTS:
@@ -624,12 +586,6 @@ def apply_product(cfg: Config, name: Optional[str] = None) -> tuple[Config, Prod
         "product_key": product.key,
     }
     updates.update(product.overlays)
-    if str(os.getenv("PAPER_SHADOW", "")).strip().lower() in {"1", "true", "yes", "on"}:
-        shadow = SHADOW_OVERRIDES.get(product.key)
-        if shadow:
-            updates.update(shadow)
-        # Never share a Paper ledger with the baseline worker.
-        updates["late_edge_db_name"] = f"shadow_{product.key}.db"
     return replace(cfg, **updates), product
 
 

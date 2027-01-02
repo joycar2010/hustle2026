@@ -53,6 +53,11 @@ class LiveMarket:
     clob_min_size: Optional[float] = None
     clob_checked_at: float = 0.0
     clob_status_reason: str = ""
+    # Protocol V2 markets use positionIds and must be signed for Exchange V3.
+    # Keep clobTokenIds for order-book and price lookups.
+    market_version: str = "v1"
+    up_position_id: str = ""
+    down_position_id: str = ""
 
     def t_remaining(self, now: Optional[float] = None) -> float:
         return self.end_ts - (now if now is not None else time.time())
@@ -100,6 +105,16 @@ def _parse_market(event: dict, market: dict) -> Optional[LiveMarket]:
         return None
     if not isinstance(tokens, list) or len(tokens) != 2:
         return None
+    raw_positions = market.get("positionIds")
+    try:
+        positions = json.loads(raw_positions) if isinstance(raw_positions, str) else raw_positions
+    except (TypeError, ValueError, json.JSONDecodeError):
+        positions = []
+    if not isinstance(positions, list) or len(positions) != 2:
+        positions = []
+    market_version = str(market.get("version") or event.get("version") or "v1").strip().lower()
+    if market_version not in {"v1", "v2"}:
+        market_version = "v1"
 
     start_iso = market.get("eventStartTime") or event.get("eventStartTime") or event.get("startTime")
     end_iso = market.get("endDate") or market.get("endDateIso") or event.get("endDate")
@@ -139,6 +154,9 @@ def _parse_market(event: dict, market: dict) -> Optional[LiveMarket]:
         resolution_source=str(market.get("resolutionSource") or event.get("resolutionSource") or ""),
         twap_enabled=_as_bool((market.get("cryptoMarketConfig") or {}).get("twapEnabled"), False),
         twap_lookback_sec=int((market.get("cryptoMarketConfig") or {}).get("twapLookbackSeconds") or 0),
+        market_version=market_version,
+        up_position_id=str(positions[0]) if positions else "",
+        down_position_id=str(positions[1]) if positions else "",
     )
 
 

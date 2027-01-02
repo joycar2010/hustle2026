@@ -171,11 +171,31 @@ def place_buy_fok(
     size: float,
     tick_size: float,
     neg_risk: bool,
+    condition_id: str | None = None,
+    position_id: str | None = None,
 ) -> OrderResult:
     from py_clob_client_v2.clob_types import OrderArgsV2, OrderType, PartialCreateOrderOptions
     from py_clob_client_v2.order_builder.constants import BUY
-    args = OrderArgsV2(token_id=token_id, price=price, size=size, side=BUY)
-    opts = PartialCreateOrderOptions(tick_size=str(tick_size), neg_risk=neg_risk)
+    # Protocol V2 markets require position_id. The SDK then routes the order
+    # to Exchange V3 and uses domain version 3. Keep token_id for book lookup.
+    # OrderArgsV2 requires exactly one asset selector. For Protocol V2,
+    # position_id is the selector and the SDK resolves tokenId + Exchange V3.
+    asset_args = (
+        {"position_id": str(position_id)}
+        if position_id
+        else {"token_id": token_id}
+    )
+    args = OrderArgsV2(
+        **asset_args,
+        price=price,
+        size=size,
+        side=BUY,
+    )
+    opts = PartialCreateOrderOptions(
+        tick_size=str(tick_size),
+        neg_risk=neg_risk,
+        version=3 if position_id else None,
+    )
     try:
         signed = client.create_order(args, opts)
     except Exception as exc:
@@ -198,8 +218,27 @@ def place_buy_fok(
                 break
             except (TypeError, ValueError):
                 pass
+    # A FOK response often echoes the limit price and omits the matched
+    # average. Reconcile the public CLOB trade before recording accounting so
+    # requested price is never mistaken for the executed price. This is a
+    # read-only lookup and has no order side effects.
+    fill_price = price if filled > 0 else None
+    if filled > 0 and condition_id and token_id and order_id:
+        try:
+            reconciled = reconcile_recent_trade(
+                client, condition_id=condition_id, token_id=token_id,
+                submitted_at=submitted_at, min_size=0.0, max_age_sec=30.0,
+                order_id=str(order_id),
+            )
+        except Exception:
+            reconciled = None
+        if reconciled is not None and reconciled.avg_price and reconciled.avg_price > 0:
+            filled = float(reconciled.filled_size or filled)
+            fill_price = float(reconciled.avg_price)
+            resp = {**resp, 'reconciled_trade_price': fill_price,
+                    'reconciled_trade_size': filled}
     return OrderResult(str(order_id) if order_id else None,
                        str(resp.get('status') or 'unknown'), filled,
-                       price if filled > 0 else None,
+                       fill_price,
                        resp.get('errorMsg') or None, raw=resp,
                        submitted=True, ambiguous=False)

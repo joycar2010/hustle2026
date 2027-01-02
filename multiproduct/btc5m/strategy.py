@@ -22,6 +22,8 @@ class Decision:
     size: Optional[float] = None
     fee: Optional[float] = None
     net_edge: Optional[float] = None
+    # Protocol V2 position identifier. Token ID remains the book identifier.
+    position_id: Optional[str] = None
     reason: str = ""
     phase: str = ""  # late | opening_gap
 
@@ -165,6 +167,16 @@ def decide(
 
     if signal is None and (cfg.delta_filter_enabled or cfg.lead_table_enabled):
         return Decision(action="SKIP", reason="btc signal unavailable", phase=phase)
+
+    # P1 safety gate. The existing lead table is BTC-specific. ETH/SOL and
+    # A-v2 must not treat the descriptive model hold value as a calibrated
+    # probability during the late phase. Opening-gap samples remain enabled.
+    if phase == "late" and bool(getattr(cfg, "late_calibration_required", False)) and not bool(getattr(cfg, "lead_table_enabled", False)):
+        return Decision(
+            action="SKIP",
+            phase=phase,
+            reason="late calibration unavailable for asset; opening-gap only",
+        )
 
     # Opening-gap: require minimum gap in bp
     if phase == "opening_gap":
@@ -358,6 +370,9 @@ def decide(
         action="BUY",
         side=side,
         token_id=token,
+        position_id=(
+            market.up_position_id if side == "UP" else market.down_position_id
+        ) if str(getattr(market, "market_version", "v1")).lower() == "v2" else None,
         price=ask,
         size=size,
         fee=fee,

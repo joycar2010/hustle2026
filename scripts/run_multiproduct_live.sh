@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export PYTHONPATH=/home/ubuntu/polyhustle-hft/multiproduct
+export PYTHONPATH=/home/ec2-user/polyhustle-hft/multiproduct
 export API_KEY="${API_KEY:-${CLOB_API_KEY:-}}"
 export API_SECRET="${API_SECRET:-${CLOB_API_SECRET:-}}"
 export API_PASSPHRASE="${API_PASSPHRASE:-${CLOB_API_PASSPHRASE:-}}"
@@ -29,7 +29,7 @@ shares=$(grep -E '^LIVE_CANARY_MAX_SHARES=' .env | cut -d= -f2- | tr -d '"' || t
 if [[ -z "$shares" || "$shares" == "0" ]]; then echo 'LIVE_CANARY_MAX_SHARES is required (<=5)' >&2; exit 3; fi
 if ! awk -v n="$shares" 'BEGIN { exit !(n > 0 && n <= 5) }'; then echo 'LIVE_CANARY_MAX_SHARES must be >0 and <=5' >&2; exit 3; fi
 orders=$(grep -E '^LIVE_CANARY_MAX_ORDERS=' .env | cut -d= -f2- | tr -d '"' || true)
-if [[ "$orders" != "1" ]]; then echo 'LIVE_CANARY_MAX_ORDERS=1 is required' >&2; exit 3; fi
+if [[ -z "$orders" ]] || ! awk -v n="$orders" 'BEGIN { exit !(n >= 1 && n <= 5) }'; then echo 'LIVE_CANARY_MAX_ORDERS must be between 1 and 5' >&2; exit 3; fi
 marker="multiproduct/data/live_geo_blocked_"$product".json"
 reset_value=$(printenv LIVE_GEO_BLOCK_RESET || true)
 if [[ -f "$marker" && "$reset_value" != "YES" ]]; then
